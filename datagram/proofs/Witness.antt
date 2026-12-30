@@ -8,10 +8,15 @@ from std.Logic use inl, inr
 from native.List use get_or-take, get_or-drop
 from Rattle.rattler_fragments.specs use piece, Partition
 from Rattle.rattler_datagram.specs use
-    Bytes, byte, Read6, Plan, Frame, Deliverable, key4, key6, desc, restore, expected
+    Bytes, byte, Plan, Frame, Deliverable, key4, key6, desc, restore, expected
 from Rattle.rattler_datagram.specs.Send use Split, append, begin
 from Rattle.rattler_datagram.specs.Options use all, fresh
-from Rattle.rattler_datagram.specs.Transit use transit
+from Rattle.rattler_datagram.specs.Admission use source
+from native.List use set
+from Rattle.rattler_packet.specs use changed
+from Rattle.rattler_datagram.specs.Hop use notify
+from Rattle.rattler_datagram.specs.Delivery use Arrivals, arrived
+from Rattle.rattler_datagram.specs.Relay use Hop, trajectory, relay
 
 -- The same nine payload bytes arrive in two pieces for both families.
 abbrev body : Bytes
@@ -116,7 +121,7 @@ pub output6 : expected plan6 ≡
     [ 96, 0, 0, 0, 0, 9, 253, 64 ] ++ endpoints ++ [ 1, 2, 3, 4, 5, 6, 7, 8, 9 ]
 output6 = refl
 
--- Exercise the complete hypotheses of transit, with a fresh IPv4 ID.
+-- Exercise admission from the source packet alone, with a fresh IPv4 ID.
 -- These are witnesses of Split, independent of running the sender.
 abbrev h4 : Bytes
 h4 = [ 69, 0, 0, 29, 0, 0, 0, 0, 64, 253, 141, 166, 192, 0, 2, 1, 198, 51, 100, 9 ]
@@ -124,6 +129,9 @@ h4 = [ 69, 0, 0, 29, 0, 0, 0, 0, 64, 253, 141, 166, 192, 0, 2, 1, 198, 51, 100, 
 abbrev split4 : Split (h4 ++ body) 28 4660 [ a4, b4 ]
 split4 = record {
     header = h4; body = body; copied = []; v4 = true; link = 0;
+    framing = inl (omega, omega, refl, omega, omega, refl, (refl, refl), refl);
+    family = refl; oversized = omega; split4 = λ _. refl; split6 = grind_qf;
+    firstUpper = grind_qf;
     partition = refl; copying = λ _. all fresh; width = omega; assigned = grind_qf;
     nonempty = omega;
     complete = append {off = 8} {frames = [ a4 ]} 1 false b4
@@ -132,7 +140,7 @@ split4 = record {
 }
 
 pub sent4 : Deliverable plan4 [ b4, a4 ]
-sent4 = transit split4 grind_qf (frame4a.valid, (frame4b.valid, tt)) ipv4.fits (Permᴰ.swap refl refl)
+sent4 = source split4 grind_qf (Permᴰ.swap refl refl)
 
 -- A 57-byte IPv6 input exceeds MTU 56. The middle piece starts
 -- at offset eight and the last carries the seventeenth byte.
@@ -153,6 +161,9 @@ tail6 = [ 96, 0, 0, 0, 0, 9, 44, 64 ] ++ endpoints
 abbrev split6 : Split (h6 ++ data6) 56 305419896 [ a6, mid, tail6 ]
 split6 = record {
     header = h6; body = data6; copied = []; v4 = false; link = 6;
+    framing = inr (omega, omega, refl, refl, (refl, refl));
+    family = refl; oversized = omega; split4 = grind_qf; split6 = grind_qf;
+    firstUpper = grind_qf;
     partition = refl; copying = λ v. absurd (grind_qf v); width = omega; assigned = grind_qf;
     nonempty = omega;
     complete = append {off = 16} {frames = [ a6, mid ]} 1 false tail6
@@ -166,13 +177,74 @@ abbrev three : Plan
 three = record { key = key6 a6; header = restore false (desc false a6); body = data6; ecn = 0 }
 
 pub sent6 : Deliverable three [ mid, tail6, a6 ]
-sent6 =
-    let middle : Read6 mid = ((omega, omega, refl, refl, (refl, refl)), refl,
-        (refl, inr (refl, omega, omega, grind_qf, inr (omega, refl))), grind_qf, grind_qf) in
-    let final : Read6 tail6 = ((omega, omega, refl, refl, (refl, refl)), refl,
-        (refl, inr (refl, omega, omega, grind_qf, inl refl)), grind_qf, grind_qf) in
-    transit split6 grind_qf (frame6a.valid, (middle, (final, tt))) grind_qf
+sent6 = source split6 grind_qf
         (Permᴰ.trans (Permᴰ.swap refl refl) (Permᴰ.cons refl (Permᴰ.swap refl refl)))
 
 pub sent_output6 : expected three ≡ h6 ++ data6
 sent_output6 = refl
+
+-- The original IPv4 fixture is Not-ECT. Only the TTL and checksum change.
+abbrev a : Hop true a4 (changed a4)
+a = record {
+    accepted = (inl ipv4.inputs.0.valid.0, omega, λ _. refl);
+    check = λ _. (refl, refl); ce = false; permitted = grind_qf; bytes = refl
+}
+
+abbrev b : Hop true b4 (changed b4)
+b = record {
+    accepted = (inl ipv4.inputs.1.0.valid.0, omega, λ _. refl);
+    check = λ _. (refl, refl); ce = false; permitted = grind_qf; bytes = refl
+}
+
+pub same4 :
+    let j = trajectory plan4 a4 (changed a4) [ changed b4 ] a in
+    Arrivals j [ changed b4, changed a4 ] × (arrived j ≡ changed (expected plan4))
+same4 = relay plan4 a4 (changed a4) [ b4 ] [ changed b4 ] [ changed b4, changed a4 ]
+    a (b, tt) ipv4 refl (Permᴰ.swap refl refl)
+    (inl (omega, omega, refl, omega, omega, refl, (refl, refl), refl), omega, λ _. refl)
+    refl (λ _. (refl, refl))
+
+-- Both original IPv6 fragments are ECT(0). Only the final fragment
+-- is marked in transit, and arrives first.
+abbrev u : Bytes
+u = set a6 1 32
+
+abbrev v : Bytes
+v = set b6 1 32
+
+abbrev p : Plan
+p = record { key = plan6.key; header = restore false (desc false u); body = plan6.body; ecn = 32 }
+
+pub initial : Deliverable p [ u, v ]
+initial = record {
+    bound = omega; positive = ipv6.positive; fits = grind_qf; cover = ipv6.cover;
+    inputs = (record {
+        valid = ipv6.inputs.0.valid; owner = refl; content = ipv6.inputs.0.content;
+        ecn = refl; header = λ _. refl
+    }, (record {
+        valid = ipv6.inputs.1.0.valid; owner = refl; content = ipv6.inputs.1.0.content;
+        ecn = refl; header = grind_qf
+    }, tt))
+}
+
+abbrev late : Bytes
+late = notify false true (changed v)
+
+abbrev first_hop : Hop false u (changed u)
+first_hop = record {
+    accepted = (inr initial.inputs.0.valid.0, omega, grind_qf);
+    check = grind_qf; ce = false; permitted = grind_qf; bytes = refl
+}
+
+abbrev second : Hop false v late
+second = record {
+    accepted = (inr initial.inputs.1.0.valid.0, omega, grind_qf);
+    check = grind_qf; ce = true; permitted = grind_qf; bytes = refl
+}
+
+pub marked6 :
+    let j = trajectory p u (changed u) [ late ] first_hop in
+    Arrivals j [ late, changed u ] × (arrived j ≡ set (changed (expected p)) 1 48)
+marked6 = relay p u (changed u) [ v ] [ late ] [ late, changed u ]
+    first_hop (second, tt) initial refl (Permᴰ.swap refl refl)
+    (inr (omega, omega, refl, refl, (refl, refl)), omega, grind_qf) refl grind_qf

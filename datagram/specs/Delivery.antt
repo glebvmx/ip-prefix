@@ -2,17 +2,18 @@
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌≤◌, ◌<◌, bit_and
 from native.List use length, get_or, get_or-take, take, length-take_of_le
 from native.Bool use eqb
-from std.Bool use Bool, cond, true, false
-from std.List use List, [], ◌∷◌, Permᴰ
+from std.Bool use Bool, cond, true, false, ◌||◌
+from std.List use List, [], ◌∷◌, map, Permᴰ
 use std.List.Permᴰ
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, sym, subst, ◌∙◌, ◌≡◌
 from Rattle.rattler_fragments.specs use Key, Slot, Ready, Partition, Initial, Occupied, Kept,
-    Stored, Covered, multiplicity, Accept, Applied, accepted, none_occupied
+    Piece, piece, Stored, Covered, multiplicity, Accept, Applied, accepted, none_occupied
 from Rattle.rattler_datagram.specs.Wire use
     Bytes, bytes_eq, Fragment, Meta, is_v4, empty, mask, restore, update, adjusted, byte, wire
 from Rattle.rattler_datagram.specs.Batch use Placed
 from Rattle.rattler_datagram.specs.Read use desc, Readable, size4
+from Rattle.rattler_datagram.specs.Extended use Extended, located_size
 from Rattle.rattler_datagram.specs.Order use span, spans
 
 abbrev pub capacity : Bool → ℕ
@@ -74,78 +75,147 @@ ordered p (Permᴰ.swap x y) v =
     (subst (Frame p) y v.1.0, (subst (Frame p) x v.0, v.1.1))
 ordered p (Permᴰ.trans a b) v = ordered p b (ordered p a v)
 
--- Exactly one head is still to arrive, or its restored header is in m.
-abbrev pub Header : Plan → List Bytes → Meta → Type 0
-Header p rest m =
-    ((m.header ≡ p.header) × (m.ce ≡ eqb p.ecn (mask (family p))))
-    ⊎ (multiplicity 0 (spans (family p) rest) ≡ 1)
+-- A reader is proof data. Each description must be justified from
+-- the wire bytes through the precondition of decode.accepts.
+pub record Journey : Type 0 where
+    pub plan : Plan
+    pub read : Bytes → Fragment
+    pub ce : Bool
 
-pub record Live (p : Plan) (rest : List Bytes) (s : Slot) (m : Meta) (v4 : Bool) : Type 0 where
-    pub version : v4 ≡ family p
-    pub owner : s.key ≡ p.key
+abbrev pub ip : Journey → Bool
+ip j = family j.plan
+
+abbrev pub part_span : Journey → Bytes → Piece
+part_span j xs = piece (j.read xs).offset (length (j.read xs).bytes) (j.read xs).more
+
+abbrev pub segments : Journey → List Bytes → List Piece
+segments j batch = map (part_span j) batch
+
+abbrev pub marked : Bool → List Bytes → Bool
+marked v4 [] = false
+marked v4 (xs ∷ tail) = eqb (code v4 xs) (mask v4) || marked v4 tail
+
+abbrev pub arrived : Journey → Bytes
+arrived j = wire (adjusted (record { header = j.plan.header; ce = j.ce;
+                    plain = false; ect = false }) (ip j)) j.plan.body (ip j)
+
+abbrev pub Decode : Bool → Bytes → Fragment → Type 0
+Decode v4 xs f = (Readable v4 xs × (desc v4 xs ≡ f)) ⊎ ((v4 ≡ false) × Extended xs f)
+
+pub record InputFrame (j : Journey) (xs : Bytes) : Type 0 where
+    pub valid : Decode (ip j) xs (j.read xs)
+    pub owner : (j.read xs).key ≡ j.plan.key
+    pub content : Placed (j.read xs) j.plan.body
+    pub compatible : eqb (code (ip j) xs) 0 ≡ eqb j.plan.ecn 0
+    pub header : (j.read xs).offset ≡ 0 → restore (ip j) (j.read xs) ≡ j.plan.header
+
+abbrev pub Incoming : Journey → List Bytes → Type 0
+Incoming j [] = Unit {0}
+Incoming j (x ∷ xs) = InputFrame j x × Incoming j xs
+
+pub record Arrivals (j : Journey) (batch : List Bytes) : Type 0 where
+    pub bound : length batch ≤ 8192
+    pub positive : 0 < length j.plan.body
+    pub fits : Fits (ip j) (length j.plan.header) (length j.plan.body)
+    pub inputs : Incoming j batch
+    pub cover : Partition (length j.plan.body) (segments j batch)
+    pub congestion : marked (ip j) batch ≡ j.ce
+
+-- The original uniform-ECN delivery contract is a special case.
+abbrev pub direct : Plan → Journey
+direct p = record { plan = p; read = desc (family p); ce = eqb p.ecn (mask (family p)) }
+
+incoming : (p : Plan) (batch : List Bytes) → Inputs p batch → Incoming (direct p) batch
+incoming p [] _ = tt
+incoming p (x ∷ xs) a = (record {
+    valid = inl (a.0.valid, refl); owner = a.0.owner; content = a.0.content;
+    compatible = ap (λ n. eqb n 0) a.0.ecn; header = a.0.header
+}, incoming p xs a.1)
+
+uniform : (p : Plan) (x : Bytes) (xs : List Bytes)
+    → Inputs p (x ∷ xs) → marked (family p) (x ∷ xs) ≡ (direct p).ce
+uniform p x [] a = grind only a.0.ecn
+uniform p x (y ∷ ys) a = grind only (a.0.ecn, uniform p y ys a.1)
+
+pub delivery : (p : Plan) (batch : List Bytes) → Deliverable p batch → Arrivals (direct p) batch
+delivery p [] d = absurd (omega only (d.cover.1 0 d.positive))
+delivery p (x ∷ xs) d = record {
+    bound = d.bound; positive = d.positive; fits = d.fits;
+    inputs = incoming p (x ∷ xs) d.inputs; cover = d.cover;
+    congestion = uniform p x xs d.inputs
+}
+
+-- Exactly one head is still to arrive, or its restored header is in m.
+abbrev pub Header : Journey → List Bytes → Meta → Type 0
+Header p rest m =
+    (m.header ≡ p.plan.header)
+    ⊎ (multiplicity 0 (segments p rest) ≡ 1)
+
+pub record Live (p : Journey) (rest : List Bytes) (s : Slot) (m : Meta) (v4 : Bool) : Type 0 where
+    pub version : v4 ≡ ip p
+    pub owner : s.key ≡ p.plan.key
     pub deadline : s.deadline ≡ 1
-    pub inputs : Inputs p rest
-    pub eligible : Accept s (length p.body) (spans (family p) rest)
+    pub inputs : Incoming p rest
+    pub eligible : Accept s (length p.plan.body) (segments p rest)
     pub header : Header p rest m
-    pub plain : (p.ecn ≡ 0 → ⊥) → m.plain ≡ false
-    pub ect : p.ecn ≡ 0 → m.ect ≡ false
-    pub congestion : m.ce ≡ true → p.ecn ≡ mask (family p)
-    pub matches : (i : ℕ) → Occupied s.used i → byte s.buffer i ≡ byte p.body i
+    pub plain : (p.plan.ecn ≡ 0 → ⊥) → m.plain ≡ false
+    pub ect : p.plan.ecn ≡ 0 → m.ect ≡ false
+    pub congestion : (m.ce || marked (ip p) rest) ≡ p.ce
+    pub matches : (i : ℕ) → Occupied s.used i → byte s.buffer i ≡ byte p.plan.body i
 
 pub enough : (v4 : Bool) (n size : ℕ) → Fits v4 n size → size ≤ capacity v4
 enough true n size good = omega only (good.0 refl)
 enough false n size good = omega only (good.1 refl)
 
-pub nonempty : (p : Plan) → Deliverable p [] → ⊥
+pub nonempty : (p : Journey) → Arrivals p [] → ⊥
 nonempty p d = omega only (d.cover.1 0 d.positive)
 
-pub opened : (p : Plan) (batch : List Bytes) (s : Slot) (v4 : Bool)
-    → Deliverable p batch → Initial s → s.key ≡ p.key → s.deadline ≡ 1
-    → v4 ≡ family p → length s.buffer ≡ capacity v4 → Live p batch s empty v4
+pub opened : (p : Journey) (batch : List Bytes) (s : Slot) (v4 : Bool)
+    → Arrivals p batch → Initial s → s.key ≡ p.plan.key → s.deadline ≡ 1
+    → v4 ≡ ip p → length s.buffer ≡ capacity v4 → Live p batch s empty v4
 opened p batch s v4 d init owner deadline version size = record {
     version = version; owner = owner; deadline = deadline; inputs = d.inputs;
-    eligible = accepted s (length p.body) (spans (family p) batch) init d.positive
-        (rw (size, version) (enough (family p) (length p.header) (length p.body) d.fits)) d.cover;
+    eligible = accepted s (length p.plan.body) (segments p batch) init d.positive
+        (rw (size, version) (enough (ip p) (length p.plan.header) (length p.plan.body) d.fits)) d.cover;
     header = inr (d.cover.1 0 d.positive);
-    plain = λ _. refl; ect = λ _. refl; congestion = grind_qf;
+    plain = λ _. refl; ect = λ _. refl; congestion = d.congestion;
     matches = λ i occupied. absurd (grind only (occupied, init.3, none_occupied (length s.buffer) i))
 }
 
-read_sizes : (v4 : Bool) (xs : Bytes)
-    → Readable v4 xs
+read_sizes : (v4 : Bool) (xs : Bytes) (f : Fragment)
+    → Decode v4 xs f
     → (2 ≤ length xs)
-    × (v4 ≡ true → 20 ≤ length (desc v4 xs).base)
-    × (v4 ≡ false → (desc v4 xs).link < length (desc v4 xs).base)
-read_sizes true xs good = grind_qf (length-take_of_le (size4 xs) xs grind_qf)
-read_sizes false xs good = grind_qf (length-take_of_le 40 xs grind_qf)
+    × (v4 ≡ true → 20 ≤ length f.base)
+    × (v4 ≡ false → f.link < length f.base)
+read_sizes true xs f good = grind_qf (length-take_of_le (size4 xs) xs grind_qf)
+read_sizes false xs f (inl good) = grind_qf (length-take_of_le 40 xs grind_qf)
+read_sizes false xs f (inr good) = grind only (good.1.frame, located_size good.1.locate)
 
-pub safe : (p : Plan) (xs : Bytes) (tail : List Bytes) (s : Slot) (m : Meta) (v4 : Bool)
-    → Live p (xs ∷ tail) s m v4 → Safe m v4 xs (desc (family p) xs)
+pub safe : (p : Journey) (xs : Bytes) (tail : List Bytes) (s : Slot) (m : Meta) (v4 : Bool)
+    → Live p (xs ∷ tail) s m v4 → Safe m v4 xs (p.read xs)
 safe p xs tail s m v4 live =
    let f = live.inputs.0 in
-   let a = read_sizes (family p) xs f.valid in
-   rw live.version (a.0, (λ eq. live.ect (sym f.ecn ∙ eq)),
-       (λ nonzero. live.plain λ eq. nonzero (f.ecn ∙ eq)), (λ _. a.1), (λ _. a.2))
+   let a = read_sizes (ip p) xs (p.read xs) f.valid in
+   grind only (live.version, live.ect, live.plain, f.compatible, a)
 
-pub progress : (p : Plan) (xs : Bytes) (tail : List Bytes) (s t : Slot) (m : Meta) (v4 : Bool)
+pub progress : (p : Journey) (xs : Bytes) (tail : List Bytes) (s t : Slot) (m : Meta) (v4 : Bool)
     → Live p (xs ∷ tail) s m v4
-    → Applied s (span (family p) xs) t
+    → Applied s (part_span p xs) t
     → Kept s.buffer s.used t.buffer t.used
-    → Stored t.buffer t.used (desc (family p) xs).offset (desc (family p) xs).bytes
-    → Covered s.used t.used (desc (family p) xs).offset (length (desc (family p) xs).bytes)
-    → Live p tail t (update m v4 xs (desc (family p) xs)) v4
+    → Stored t.buffer t.used (p.read xs).offset (p.read xs).bytes
+    → Covered s.used t.used (p.read xs).offset (length (p.read xs).bytes)
+    → Live p tail t (update m v4 xs (p.read xs)) v4
 progress p xs tail s t m v4 live applied kept stored covered =
    let frame = live.inputs.0 in
-   let f = desc (family p) xs in
-   let mark = frame.ecn in
-   let code_eq : bit_and (byte xs 1) (mask v4) ≡ p.ecn = rw live.version mark in
+   let f = p.read xs in
+   let code_eq : eqb (code v4 xs) 0 ≡ eqb p.plan.ecn 0 = rw live.version frame.compatible in
    record {
       version = live.version; owner = applied.0 ∙ live.owner; deadline = applied.1 ∙ live.deadline;
       inputs = live.inputs.1; eligible = live.eligible.1 t applied;
-      header = grind only (live.header, code_eq, frame.header, live.congestion, live.version);
+      header = grind only (live.header, frame.header, live.version);
       plain = λ nz. grind only (live.plain nz, code_eq, nz);
       ect = λ z. grind only (live.ect z, code_eq, z);
-      congestion = grind only (live.congestion, live.version, code_eq);
+      congestion = grind only (live.congestion, live.version);
       matches = λ i hit. elim (covered i hit) [
          inl old ↦ (kept i old).1 ∙ live.matches i old
        | inr inside ↦
@@ -156,20 +226,20 @@ progress p xs tail s t m v4 live applied kept stored covered =
       ]
    }
 
-pub payload : (p : Plan) (s : Slot) (m : Meta) (v4 : Bool) (body : Bytes)
-    → Live p [] s m v4 → body ≡ take s.end s.buffer → length body ≡ s.end → body ≡ p.body
+pub payload : (p : Journey) (s : Slot) (m : Meta) (v4 : Bool) (body : Bytes)
+    → Live p [] s m v4 → body ≡ take s.end s.buffer → length body ≡ s.end → body ≡ p.plan.body
 payload p s m v4 body live contents size =
-    bytes_eq body p.body (size ∙ live.eligible.1) λ i lt.
+    bytes_eq body p.plan.body (size ∙ live.eligible.1) λ i lt.
         let fit : i < s.end = omega only (lt, size) in
         ap (λ x. byte x i) contents ∙ get_or-take s.end s.buffer i 0 fit
           ∙ live.matches i (live.eligible.0.2 i fit)
 
-pub complete : (p : Plan) (batch : List Bytes) (s : Slot) (m : Meta) (v4 : Bool)
-    → Deliverable p batch → Live p [] s m v4
-    → Fits v4 (length m.header) (length p.body)
-     × (wire (adjusted m v4) p.body v4 ≡ expected p)
+pub complete : (p : Journey) (batch : List Bytes) (s : Slot) (m : Meta) (v4 : Bool)
+    → Arrivals p batch → Live p [] s m v4
+    → Fits v4 (length m.header) (length p.plan.body)
+     × (wire (adjusted m v4) p.plan.body v4 ≡ arrived p)
 complete p batch s m v4 d live =
     elim live.header [
-      inl head ↦ (grind only (live.version, d.fits, head), grind only (live.version, head))
+      inl head ↦ (grind only (live.version, d.fits, head), grind only (live.version, head, live.congestion))
     | inr missing ↦ absurd (omega only missing)
     ]

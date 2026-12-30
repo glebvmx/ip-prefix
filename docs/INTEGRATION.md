@@ -12,14 +12,14 @@ Set `RATTLE_ROOT` to its `rattle` module directory containing `MODULE.bazel`
 and `build/rattle`. The module name is `rattle` and the IP library module
 name is `rattler_ip`.
 
-Obtain the `rattler_ip-0.4.0.tar.gz` release asset and set
+Obtain the `rattler_ip-0.5.0.tar.gz` release asset and set
 `RELEASE_SHA256` to its trusted 64-digit hexadecimal SHA-256. In the
 directory containing the archive, verify the bytes and print a Bazel
 integrity string.
 
 ```bash
 set -euo pipefail
-archive=rattler_ip-0.4.0.tar.gz
+archive=rattler_ip-0.5.0.tar.gz
 printf '%s  %s\n' "${RELEASE_SHA256:?}" "$archive" | sha256sum --strict -c -
 printf 'sha256-%s\n' "$(openssl dgst -sha256 -binary "$archive" | openssl base64 -A)"
 ```
@@ -30,11 +30,11 @@ the entire integrity value with the string printed above.
 
 ```starlark
 bazel_dep(name = "rattle")
-bazel_dep(name = "rattler_ip", version = "0.4.0")
+bazel_dep(name = "rattler_ip", version = "0.5.0")
 archive_override(
     module_name = "rattler_ip",
-    urls = ["file:///absolute/path/rattler_ip-0.4.0.tar.gz"],
-    strip_prefix = "rattler_ip-0.4.0",
+    urls = ["file:///absolute/path/rattler_ip-0.5.0.tar.gz"],
+    strip_prefix = "rattler_ip-0.5.0",
     integrity = "sha256-REPLACE_WITH_BASE64_DIGEST",
 )
 ```
@@ -186,24 +186,73 @@ its own Packet Too Big policy. For streaming receivers, cap both the
 number of slots and the sum of their capacities, key by routing domain
 as well as the library key, and expire incomplete IPv6 datagrams within
 60 seconds of the first arrival. Keep atomic IPv6 fragments out of the
-slot table. A streaming caller must track ECN on every accepted fragment
-alongside the slot. Follow the [batch reassembler](../datagram/src/lib.rt)
-to reject inconsistent Not-ECT inputs and preserve CE before calculating
-the final IPv4 checksum. See the [scope matrix](RFC.md) before enabling a new protocol.
+slot table.
 
-## Upgrading to 0.4
+## Forwarding fragments in 0.5.0
 
-The packet and batch call signatures stay the same. A streaming caller
+The packet and batch call signatures are unchanged. A streaming caller
 can use `FlowKey::is_ipv4()` to select a family-specific budget. Account
-for options and extension headers before allocating the slot. The
-caller still owns the ID allocator and routing domain separation.
+for options and extension headers before allocating the slot.
 
-When comparing a reconstructed IPv4 packet with the sender input,
-account for the supplied ID and recomputed checksum. A forwarding test
-can check the full [hop mutation](../packet/README.md). The [delivery
-guarantee](../datagram/README.md#when-delivery-is-guaranteed) assumes
-an unchanged set of fragments. The combined forwarding example above
-is an end-to-end test with a hop between fragmentation and assembly.
+1. At the source, pass the IP MTU without the link header. IPv4 requires
+   a valid header checksum, a 16-bit ID and clear flags and offset.
+   IPv6 takes a 32-bit ID and rejects an existing Fragment header.
+   The sender allows up to seven extensions and inserts Fragment
+   after the last Hop-by-Hop or Routing header, or immediately
+   after the base header if neither occurs. The first aligned span must
+   hold the remaining extensions and the supported upper-layer header.
+   Handle `NoSpace` if the MTU cannot accommodate that span.
+2. At the hop, call `forward` once on each fragment. On any error the
+   bytes remain unchanged. A structurally valid packet with TTL or Hop
+   Limit zero or one expires. Keep expired fragments out of the receiver
+   batch. Handle drops and any ICMP response in the caller.
+3. If the queue signals congestion, apply the external marking rules
+   below after a successful hop. Otherwise pass the forwarded bytes on
+   unchanged.
+4. At the destination, pass all fragments of one datagram to `reassemble`
+   exactly once in any order. The batch limit is 8,192 fragments. IPv6
+   receive traversal allows eight extensions including Fragment. Use
+   `part` to locate the actual Fragment header in a streaming receiver.
+   Its Next Header value enters the key even if another extension follows.
+   Dispatch to a transport only after reconstruction and validation.
+
+### External congestion marking
+
+`forward` preserves ECN. [`notify`](../datagram/specs/Hop.antt) models a
+change by the network in AnTT. The caller supplies the queue policy and
+any code that writes the mark. Only mark ECT(0) or ECT(1) traffic.
+Preserve existing CE and never turn Not-ECT into ECN-capable traffic.
+Use zero-based offsets from the start of the IP packet.
+
+| Family | Set CE on a selected fragment |
+|---|---|
+| IPv4 | OR byte 1 with `0x03`. Clear bytes 10 and 11, run `checksum` over the full IHL-sized header including options, and write the result there in network byte order. |
+| IPv6 | OR byte 1 with `0x30`. Preserve DSCP and the flow label. There is no IPv6 header checksum. |
+
+The [batch receiver](../datagram/src/lib.rt) retains CE even when only
+a noninitial fragment was marked. Without CE it uses the offset-zero
+ECN value, including when
+ECT(0) and ECT(1) coexist. Mixing Not-ECT with any ECN-capable fragment
+rejects the batch. For streaming, track ECN alongside the payload slot
+on every accepted fragment. Apply the same rules before calculating
+the final IPv4 checksum.
+
+### Comparing the two paths
+
+For an integration check, reassemble an untouched copy of the sender
+batch, forward that whole datagram once and apply CE if any received
+fragment carries it. Compare every byte with the reassembled forwarded
+fragments. Using the untouched batch accounts for the sender-assigned
+IPv4 ID and the new checksum. Do not decrement the received result again.
+
+The [one-hop theorem](../datagram/specs/EndToEnd.antt) covers successful
+IPv4 splits and IPv6 splits where `walk` stops at the base header,
+subject to the [forwarding and delivery conditions](RFC.md).
+For longer IPv6 chains, the receiver has a conditional
+[delivery guarantee](../datagram/specs/Delivery.antt). The IPv6 example
+above and the [Go relay tests](../oracle/relay_test.go) exercise the
+combined path with extensions. Loss, duplicates and unequal hop counts
+fall outside the one-hop comparison.
 
 ## Upgrading from 0.2
 
@@ -215,9 +264,12 @@ UDP-Lite header, SCTP common header and DCCP header including its options.
 A partial or impossible header that used to pass as opaque can now fail.
 Validate transport semantics and checksums after reconstruction.
 
-HOP NOS Core can keep its strict IPv4 policy adapter unchanged. A packet
-path should partition live slots by routing domain and ingress policy,
-then check the source, destination, ID and protocol via the slot API.
+## HOP NOS Core deployment boundary
+
+This release leaves HOP NOS Core unchanged. Keep the strict IPv4 policy
+adapter separate from packet handling. Partition live slots by routing
+domain and ingress policy, then check the source, destination, ID and
+protocol via the slot API.
 Apply the same resource limits to traffic destined for the control plane.
 The [batch proof](../datagram/README.md) covers one caller-selected batch.
 It cannot identify which tenant owns an incoming packet.

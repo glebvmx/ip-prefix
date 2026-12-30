@@ -1,0 +1,143 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌/◌, ◌*◌, ◌%◌, ◌≤◌, ◌<◌, bit_and
+from Rattle.core.specs.Numbers.Bits use of_big_endian
+from native.List use length, get_or, take, drop
+from native.Bool use eqb, leb
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+from std.Logic use inl, inr, ◌⊎◌
+
+abbrev pub Octets : Type 0
+Octets = List ℕ
+
+abbrev pub Terminal : ℕ → Type 0
+Terminal kind = (kind ≡ 0 → ⊥) × (kind ≡ 43 → ⊥) × (kind ≡ 44 → ⊥)
+              × (kind ≡ 51 → ⊥) × (kind ≡ 60 → ⊥)
+
+abbrev pub flags : Octets → ℕ
+flags xs = of_big_endian [ get_or xs 2 0, get_or xs 3 0 ]
+
+-- One wire extension. AH uses 32-bit words and includes two implicit
+-- words. A Fragment always has size eight regardless of its reserved byte.
+abbrev pub Link : ℕ → Octets → ℕ → Octets → Octets → Type 0
+Link kind xs next hdr rest =
+    let n = get_or xs 1 0 in
+    let size = length hdr in
+    (8 ≤ size) × (size ≤ length xs) × (hdr ≡ take size xs) × (rest ≡ drop size xs)
+    × (next ≡ get_or xs 0 0)
+    × (((kind ≡ 44) × (size ≡ 8))
+       ⊎ (((kind ≡ 0) ⊎ (kind ≡ 43) ⊎ (kind ≡ 60)) × (size ≡ (n + 1) * 8))
+       ⊎ ((kind ≡ 51) × (1 ≤ n) × (n % 2 ≡ 0) × (size ≡ (n + 2) * 4)))
+
+pub link_active : (kind : ℕ) (xs : Octets) (n : ℕ) (h t : Octets)
+    → Link kind xs n h t → Terminal kind → ⊥
+link_active kind xs n h t link stop = grind_qf
+
+pub link_unique : (kind : ℕ) (xs : Octets) (n m : ℕ) (h t a b : Octets)
+    → Link kind xs n h t → Link kind xs m a b → (n ≡ m) × (h ≡ a) × (t ≡ b)
+link_unique kind xs n m h t a b left right = grind_qf
+
+-- IPv6 option lengths exclude their tag and length octet. Pad1 has
+-- neither a length nor a body. Consume one octet per transition.
+abbrev pub scan6 : ℕ → Bool → Octets → Bool
+scan6 pending size [] = eqb pending 0 && not size
+scan6 pending size (x ∷ xs) =
+    cond (eqb pending 0)
+       (cond size (scan6 x false xs) (scan6 0 (not (eqb x 0)) xs))
+       (scan6 (pending - 1) false xs)
+
+abbrev pub tlvs : Octets → Bool
+tlvs = scan6 0 false
+
+pub skip6 : (n : ℕ) (xs : Octets) →
+    scan6 n false xs ≡ (leb n (length xs) && tlvs (drop n xs))
+skip6 zero xs = grind_qf
+skip6 (suc n) [] = grind_qf
+skip6 (suc n) (x ∷ xs) = grind_qf (skip6 n xs)
+
+abbrev pub Allowed : ℕ → Octets → Octets → ℕ → ℕ → Bool → Type 0
+Allowed kind hdr rest limit count seen =
+    (count < limit) × (kind ≡ 0 → count ≡ 0)
+    × ((kind ≡ 0) ⊎ (kind ≡ 60) → tlvs (drop 2 hdr) ≡ true)
+    × (kind ≡ 44 → (seen ≡ false) ×
+        ((bit_and (flags hdr) 1 ≡ 0) ⊎ ((0 < length rest) × (length rest % 8 ≡ 0))))
+
+-- Walks kind xs limit count seen last suffix noninitial used.
+-- Count and seen describe the prefix already visited. Used is the
+-- total count at return. Noninitial fragments stop before payload decoding.
+pub data Walks : ℕ → Octets → ℕ → ℕ → Bool → ℕ → Octets → Bool → ℕ → Type 0 where
+    done6 : {kind : ℕ} {xs : Octets} {limit count : ℕ} {seen : Bool}
+        → Terminal kind → count ≤ limit → Walks kind xs limit count seen kind xs false count
+    follow6 : {kind : ℕ} {xs : Octets} {limit count : ℕ} {seen : Bool}
+        {last : ℕ} {suffix : Octets} {noninitial : Bool} {used : ℕ}
+        {next : ℕ} {hdr rest : Octets}
+        → Link kind xs next hdr rest → Allowed kind hdr rest limit count seen
+        → (kind ≡ 44 → flags hdr / 8 ≡ 0)
+        → Walks next rest limit (count + 1) (seen || eqb kind 44) last suffix noninitial used
+        → Walks kind xs limit count seen last suffix noninitial used
+    partial6 : {xs : Octets} {limit count : ℕ} {seen : Bool} {next : ℕ} {hdr rest : Octets}
+        → Link 44 xs next hdr rest → Allowed 44 hdr rest limit count seen
+        → 0 < flags hdr / 8
+        → Walks 44 xs limit count seen next rest true (count + 1)
+
+-- Inversion uses the unique extent and octets determined by a Link.
+pub first_link : {k : ℕ} {xs : Octets} {limit count : ℕ} {seen : Bool}
+    {last : ℕ} {suffix : Octets} {noninitial : Bool} {used : ℕ}
+    → Walks k xs limit count seen last suffix noninitial used
+    → Terminal k ⊎ ((n : ℕ) × (h : Octets) × (t : Octets) × Link k xs n h t)
+first_link (done6 stop _) = inl stop
+first_link (follow6 {next = n} {hdr = h} {rest = t} link _ _ _) = inr (n, h, t, link)
+first_link (partial6 {next = n} {hdr = h} {rest = t} link _ _) = inr (n, h, t, link)
+
+pub allowed : {k : ℕ} {xs : Octets} {limit count : ℕ} {seen : Bool}
+    {last : ℕ} {suffix : Octets} {noninitial : Bool} {used : ℕ}
+    {next : ℕ} {hdr rest : Octets}
+    → Walks k xs limit count seen last suffix noninitial used
+    → Link k xs next hdr rest → Allowed k hdr rest limit count seen
+allowed (done6 stop _) link = absurd (grind only (stop, link))
+allowed (follow6 first ok _ _) link = grind only (first, ok, link)
+allowed (partial6 first ok _) link = grind only (first, ok, link)
+
+pub onward : {k : ℕ} {xs : Octets} {limit count : ℕ} {seen : Bool}
+    {last : ℕ} {suffix : Octets} {noninitial : Bool} {used : ℕ}
+    {next : ℕ} {hdr rest : Octets}
+    → Walks k xs limit count seen last suffix noninitial used
+    → Link k xs next hdr rest → (k ≡ 44 → flags hdr / 8 ≡ 0)
+    → Walks next rest limit (count + 1) (seen || eqb k 44) last suffix noninitial used
+onward (done6 stop _) link _ = absurd (grind only (stop, link))
+onward (follow6 first _ _ later) link _ = grind only (first, link, later)
+onward (partial6 first _ positive) link initial = absurd (grind only (first, link, positive, initial))
+
+pub unique_walk : {k : ℕ} {xs : Octets} {limit count : ℕ} {seen : Bool}
+    {a b : ℕ} {u v : Octets} {p q : Bool} {i j : ℕ}
+    → Walks k xs limit count seen a u p i → Walks k xs limit count seen b v q j
+    → (a ≡ b) × (u ≡ v) × (p ≡ q) × (i ≡ j)
+unique_walk (done6 _ _) (done6 _ _) = grind_qf
+unique_walk (done6 stop _) (follow6 link _ _ _) = absurd (grind only (stop, link))
+unique_walk (done6 stop _) (partial6 link _ _) = absurd (grind only (stop, link))
+unique_walk (follow6 link _ initial later) other = unique_walk later (onward other link initial)
+unique_walk (partial6 link _ _) (done6 stop _) = absurd (grind only (stop, link))
+unique_walk (partial6 link _ high) (follow6 first _ initial _) =
+    absurd (grind only (link, high, first, initial))
+unique_walk (partial6 link _ _) (partial6 first _ _) = grind only (link, first)
+
+-- Preserve both directions: every permitted input still has a suffix
+-- and any successful return from the loop describes the original input.
+abbrev pub Routes : ℕ → Octets → ℕ → ℕ → Octets → ℕ → Bool → Type 0
+Routes first payload limit kind xs count seen =
+    (last : ℕ) (suffix : Octets) (noninitial : Bool) (used : ℕ) →
+    (Walks first payload limit 0 false last suffix noninitial used →
+       Walks kind xs limit count seen last suffix noninitial used)
+    × (Walks kind xs limit count seen last suffix noninitial used →
+       Walks first payload limit 0 false last suffix noninitial used)
+
+pub advance : {first : ℕ} {payload : Octets} {limit k : ℕ} {xs : Octets} {count : ℕ} {seen : Bool}
+    {next : ℕ} {hdr rest : Octets}
+    → Routes first payload limit k xs count seen
+    → Link k xs next hdr rest → Allowed k hdr rest limit count seen
+    → (k ≡ 44 → flags hdr / 8 ≡ 0)
+    → Routes first payload limit next rest (count + 1) (seen || eqb k 44)
+advance prior link ok initial last suffix noninitial used =
+    let before = prior last suffix noninitial used in
+    (λ path. onward (before.0 path) link initial, λ path. before.1 (follow6 link ok initial path))

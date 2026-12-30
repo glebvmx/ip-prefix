@@ -1,0 +1,80 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌, bit_and
+from native.List use length, take, drop, length-take_of_le
+from native.Bool use eqb
+from std.Bool use Bool, false, not
+from std.Path use ◌≡◌
+from Rattle.rattler_fragments.specs use Addr
+from Rattle.rattler_packet.specs use Frame6, Link, Walks
+from Rattle.rattler_datagram.specs.Wire use Bytes, Fragment, byte, word, identifier
+from Rattle.rattler_datagram.specs.Read use key6
+from Rattle.rattler_datagram.specs.Upper use UpperOK
+
+-- Read the exact Fragment header at a variable offset. The link names
+-- the preceding Next Header field to restore during reassembly.
+abbrev pub desc_at : Bytes → ℕ → ℕ → Fragment
+desc_at xs at link =
+    let flags = word xs (at + 2) in
+    record {
+        key = record { src = (key6 xs).src; dst = (key6 xs).dst;
+                       id = identifier xs (at + 4); protocol = byte xs at };
+        offset = bit_and flags 65528; more = not (eqb (bit_and flags 1) 0);
+        bytes = drop (at + 8) xs; base = take at xs; link = link; next = byte xs at
+    }
+
+abbrev pub Found : Bytes → Fragment → ℕ → Bytes → Type 0
+Found xs f link rest =
+    let at = length xs - length rest in
+    (40 ≤ at) × (8 ≤ length rest) × (link < at) × (byte xs link ≡ 44)
+    × (bit_and (word xs (at + 2)) 65529 ≡ 0 → ⊥)
+    × (f ≡ desc_at xs at link)
+
+-- Follow the actual wire split at each preceding extension. Stopping at
+-- the first Fragment excludes an atomic fragment and fixes the description.
+pub data Locate (xs : Bytes) (f : Fragment) : ℕ → ℕ → Bytes → Type 0 where
+    here6 : {link next : ℕ} {rest hdr tail : Bytes}
+        → Link 44 rest next hdr tail → Found xs f link rest → Locate xs f link 44 rest
+    later6 : {link kind next : ℕ} {rest hdr tail : Bytes}
+        → (kind ≡ 44 → ⊥) → Link kind rest next hdr tail
+        → Locate xs f (length xs - length rest) next tail
+        → Locate xs f link kind rest
+
+-- Walks checks the entire chain needed by this fragment, including a
+-- possible continuation after an initial Fragment. Locate stops at it.
+pub record Extended (xs : Bytes) (f : Fragment) : Type 0 where
+    pub frame : Frame6 xs (byte xs 0)
+    pub last : ℕ
+    pub suffix : Bytes
+    pub noninitial : Bool
+    pub used : ℕ
+    pub path : Walks (byte xs 6) (drop 40 xs) 8 0 false last suffix noninitial used
+    pub upper : noninitial ≡ false → UpperOK last suffix
+    pub locate : Locate xs f 6 (byte xs 6) (drop 40 xs)
+
+abbrev pub Parsed6 : Bytes → Bytes → Addr → Addr → ℕ → Fragment → Type 0
+Parsed6 xs payload src dst proto f =
+    Extended xs f × (payload ≡ drop 40 xs) × (src ≡ (key6 xs).src)
+    × (dst ≡ (key6 xs).dst) × (proto ≡ byte xs 6)
+
+pub located : {xs : Bytes} {f : Fragment} {link kind : ℕ} {rest : Bytes}
+    → Locate xs f link kind rest → kind ≡ 44 → Found xs f link rest
+located (here6 _ found) _ = found
+located (later6 different _ _) same = absurd (different same)
+
+pub locate_link : {xs : Bytes} {f : Fragment} {link kind : ℕ} {rest : Bytes}
+    → Locate xs f link kind rest
+    → (n : ℕ) × (h : Bytes) × (t : Bytes) × Link kind rest n h t
+locate_link (here6 {next = n} {hdr = h} {tail = t} first _) = (n, h, t, first)
+locate_link (later6 {next = n} {hdr = h} {tail = t} _ first _) = (n, h, t, first)
+
+pub locate_next : {xs : Bytes} {f : Fragment} {link kind next : ℕ} {rest hdr tail : Bytes}
+    → Locate xs f link kind rest → (kind ≡ 44 → ⊥) → Link kind rest next hdr tail
+    → Locate xs f (length xs - length rest) next tail
+locate_next (here6 _ _) different _ = absurd (grind only different)
+locate_next (later6 _ first onward) _ step = grind only (first, step, onward)
+
+pub located_size : {xs : Bytes} {f : Fragment} {link kind : ℕ} {rest : Bytes}
+    → Locate xs f link kind rest → f.link < length f.base
+located_size {xs = xs} {rest = rest} (here6 _ found) =
+    grind only (found, length-take_of_le (length xs - length rest) xs omega)
+located_size (later6 _ _ onward) = located_size onward

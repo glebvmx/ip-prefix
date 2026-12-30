@@ -64,7 +64,7 @@ or differing next hops. Partition by policy before aggregating.
 state. It returns the original entry and index to preserve the association
 with route attributes. It updates on a strictly longer match. Duplicate
 best matches keep the earliest index. No match returns `None`. The
-[specification](specs/Search.antt) provides the target for a future trie.
+[specification](specs/Search.antt) provides the target for the immutable radix trie.
 
 ## Evaluation
 
@@ -111,12 +111,26 @@ to 8,192 fragments and builds the final header from offset zero. It
 checks lengths again and recomputes the IPv4 checksum. This API owns no
 global flow state, clock, eviction queue or network I/O.
 
-The [delivery proof](datagram/specs/Transit.antt) constructs a plan from
+The [delivery proof](datagram/specs/Admission.antt) constructs a plan from
 the sender's header, body and ID. The plan is proof data. It requires
 no new wire fields, reordering pass or runtime copy. The receiver first
 decodes one frame to choose a key and capacity. It processes the entire
 batch in arrival order, including that frame. This ties the streaming
 slot's contracts to a byte-level specification of the final result.
+
+The receiver also accepts [variable Fragment offsets](datagram/specs/Extended.antt)
+under a description derived from the incoming bytes. The offset-zero
+frame supplies the original header and link. The metadata records whether
+any ECN-capable fragment carries CE. Mixing Not-ECT and ECN-capable
+frames is an error. These checks use the same slot for both families.
+
+[One-hop equivalence](datagram/specs/EndToEnd.antt) uses the restored
+datagram as its baseline. This accounts for a fresh IPv4 ID. The
+[network model](datagram/specs/Hop.antt) can mark any ECN-capable
+fragment after forwarding and recompute its IPv4 checksum. The library
+leaves this marking decision to the caller. The theorem covers IPv4
+and direct-terminal IPv6. For other IPv6 chains the received-byte
+theorem and [differential tests](oracle/relay_test.go) apply.
 
 ## Indexed lookup
 
@@ -129,3 +143,5 @@ can retain the reference search for small or short-lived tables.
 A [paired Go study](benchmarks/latency/README.md) found that packing
 unary nodes loses the early exit at a one-sided root on these fixtures.
 The production index continues to inspect each branch bit.
+[Testing the skipped bit](benchmarks/guarded/README.md) recovered some
+early exits in Go. The payoff varied across route distributions.

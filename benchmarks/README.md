@@ -117,3 +117,11 @@ measurements, runner and input hashes unchanged.
 packed Go models on prebuilt indexes. The experiment keeps the same 16
 lookup fixtures and adds a separate wider query stream for each one.
 It leaves the production index and the prior measurements unchanged.
+
+## Skipped bits
+
+The [guarded lookup study](guarded/README.md) compares three Go models
+on 32 synthetic tables of up to one million prefixes. It checks the
+original winning index against linear search, records candidate counts
+and measures warm lookups across four route distributions. The published
+Rattler index and its proof of equivalence are unchanged.

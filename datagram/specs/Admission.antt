@@ -1,0 +1,518 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use
+    ℕ, zero, suc, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌*◌, ◌<◌, ◌≤◌, bit_and, bit_or
+from Rattle.rattler_packet.specs.Options use skip
+from Rattle.rattler_datagram.specs.Options use Selected, Copied, fresh, nop, tlv, all, eol, pad, retain
+from std.List use append-nil, append_assoc
+from native.Bits use
+    bit_and-two-pow-sub-one, bit_and-div-two-pow, bit_and-mod-two-pow, bit_and-zero,
+    mul-two-pow-bit_or, bit_or_comm
+from native.Bool use eqb
+from native.List use
+    length, take, drop, drop-drop, get_or, get_elem?, get_elem?-eq-get_or, set, length-set,
+    length-append, length-take_of_le, length-drop, get_or-append, get_or-append_right,
+    get_or-set-ne, get_or-set_same, get_or-drop, take_left, drop_left
+from std.List use List, [], ◌∷◌, ◌++◌, Permᴰ
+from std.Bool use Bool, true, false, cond, not
+from std.Option use some
+from std.Path use refl, ap, sym, subst, ◌≡◌, ◌∙◌
+from std.Logic use inl, inr, ◌⊎◌
+from Rattle.core.specs.Numbers.Bits use big_endian
+from Rattle.rattler_packet.specs use
+    Frame4, Frame6, ipv4, ihl, Terminal, Walkable, flags, field16, options
+from Rattle.rattler_forward.specs use raw, checked
+from Rattle.rattler_datagram.specs.Wire use
+    Bytes, byte, word, put16, v4_header, wire, fragment_header, restore, bytes_eq
+from Rattle.rattler_datagram.specs.Read use Read4, Read6, Readable, key6, size4, desc
+from Rattle.rattler_datagram.specs.Upper use UpperOK
+from Rattle.rattler_datagram.specs.Delivery use Fits, Deliverable
+from Rattle.rattler_datagram.specs.Send use Cuts, Split, begin, append, template
+from Rattle.rattler_datagram.specs.Transit use Supported, head, plan, transit
+from Rattle.rattler_datagram.specs.Offsets use
+    Shape, keep, size_put, final4, read_word, append_word, read_exact
+from Rattle.rattler_datagram.specs.Flow use flow
+
+abbrev pub Origin : Bool → Bytes → Bytes → ℕ → Type 0
+Origin true h body mtu =
+    (mtu < length h + length body) × (length h + length body ≤ 65535)
+    × (options (drop 20 h) ≡ true)
+Origin false h body mtu =
+    (mtu < 40 + length body) × (length body ≤ 65535)
+    × (byte h 0 / 16 ≡ 6) × Terminal (byte h 6)
+
+-- Both bytes of a length field are the bytes written by put16.
+length_field : (h payload : Bytes) (i n : ℕ) → i + 2 ≤ length h
+    → field16 (put16 h i n ++ payload) i n
+length_field h payload i n fits =
+    let first = take i h in
+    let last = big_endian 2 n ++ drop 2 (drop i h) in
+    let hdr = put16 h i n in
+    let frame = hdr ++ payload in
+    let size = length-take_of_le i h (omega only fits) in
+    let a = size_put h i n fits in
+    let b = length-append hdr payload in
+    let get : (j k : ℕ) → j ≡ i + k → k < 2 → get_elem? frame j ≡ get_elem? (big_endian 2 n) k =
+        λ j k at small. get_elem?-eq-get_or frame 0 (omega only (a, b, fits, at, small))
+            ∙ ap some (get_or-append hdr payload 0 j (omega only (a, fits, at, small))
+                ∙ get_or-append_right first last 0 j (omega only (size, at))
+                ∙ ap (byte last) (omega only (size, at))
+                ∙ get_or-append (big_endian 2 n) (drop 2 (drop i h)) 0 k small)
+            ∙ sym (get_elem?-eq-get_or (big_endian 2 n) 0 small) in
+    (get i 0 omega omega, get (i + 1) 1 refl omega)
+
+-- Atomic fragments have both offset and M clear. These are exactly
+-- the bits selected by the receiver's 0xfff9 test.
+atomic : (w : ℕ) → bit_and w 65529 ≡ 0 →
+    (bit_and w 65528 ≡ 0) × (bit_and w 1 ≡ 0)
+atomic w zeroes =
+    let a = bit_and-div-two-pow 3 w 65529 in
+    let b = bit_and-div-two-pow 3 w 65528 in
+    let c = bit_and-mod-two-pow 3 w 65528 ∙ bit_and-zero (w % 8) in
+    let d = bit_and-mod-two-pow 3 w 65529 ∙ bit_and-two-pow-sub-one 1 (w % 8) in
+    (omega only (a, b, c, zeroes), omega only (d, zeroes, bit_and-two-pow-sub-one 1 w))
+
+-- Recover the IPv6 base fields without making any assumptions about
+-- the output frame. The body length in the frame includes Fragment.
+framing6 : (h payload : Bytes) (id off : ℕ) (more : Bool)
+    → length h ≡ 40 → byte h 0 / 16 ≡ 6
+    → let frame = wire (fragment_header h false 6 id off more) payload false in
+        (length frame ≡ 48 + length payload) × (byte frame 6 ≡ 44)
+        × (length frame ≤ 65575 → Frame6 frame (byte frame 0))
+framing6 h payload id off more size version =
+    let base = set h 6 44 in
+    let next = base ++ [ byte h 6 ] in
+    let front = next ++ [ 0 ] in
+    let mask = big_endian 2 (bit_or off (cond more 1 0)) in
+    let part = front ++ mask in
+    let number = big_endian 4 id in
+    let f = part ++ number in
+    let count = length f + length payload - 40 in
+    let hdr = put16 f 4 count in
+    let frame = hdr ++ payload in
+    let a = length-set h 6 44 ∙ size in
+    let b : length next ≡ 41 = omega only (a, length-append base [ byte h 6 ]) in
+    let c : length front ≡ 42 = omega only (b, length-append next [ 0 ]) in
+    let d : length part ≡ 44 = omega only (c, length-append front mask) in
+    let e : length f ≡ 48 = omega only (d, length-append part number) in
+    let updated = size_put f 4 count (omega only e) ∙ e in
+    let len : length frame ≡ 48 + length payload = omega only (updated, length-append hdr payload) in
+    let kept : (j : ℕ) → (j ≡ 0) ⊎ (j ≡ 6) → byte frame j ≡ byte base j =
+        λ j at. get_or-append hdr payload 0 j (omega only (at, updated))
+           ∙ keep f 4 count j (omega only e) (omega only at)
+           ∙ get_or-append part number 0 j (omega only (at, d))
+           ∙ get_or-append front mask 0 j (omega only (at, c))
+           ∙ get_or-append next [ 0 ] 0 j (omega only (at, b))
+           ∙ get_or-append base [ byte h 6 ] 0 j (omega only (at, a)) in
+    let first = kept 0 (inl refl) ∙ get_or-set-ne h 6 0 44 0 omega in
+    let total : length frame - 40 ≡ count = omega only (len, e) in
+    (len, kept 6 (inr refl) ∙ get_or-set_same h 6 44 0 (omega only size), λ fits.
+       (omega only len, fits, get_elem?-eq-get_or frame 0 (omega only len),
+          omega only (first, version), rw total (length_field f payload 4 count (omega only e))))
+
+readable6 : (h body payload : Bytes) (mtu id off : ℕ) (more : Bool)
+    → Origin false h body mtu → length h ≡ 40 → id < 4294967296
+    → 0 < length payload → off % 8 ≡ 0 → off + length payload ≤ length body
+    → (more ≡ true → length payload % 8 ≡ 0)
+    → (more ≡ false → off + length payload ≡ length body)
+    → let frame = wire (fragment_header h false 6 id off more) payload false in
+        length frame ≤ mtu →
+        (off ≡ 0 → UpperOK (byte h 6) (drop 48 frame)) →
+        Read6 frame × (length (restore false (desc false frame)) ≡ length h)
+readable6 h body payload mtu id off more origin size width positive aligned fits middle final limit upper =
+    let frame = wire (fragment_header h false 6 id off more) payload false in
+    let info = framing6 h payload id off more size origin.2 in
+    let shape : Shape false h [] 6 = (size, refl) in
+    let keyed = flow false h [] payload 6 id off more shape width grind_qf in
+    let read = read_exact h [] payload false 6 id off more shape aligned
+        (omega only (positive, fits, origin.1)) in
+    let marked : bit_and (word frame 42) 65528 ≡ off = grind only read.0 in
+    let mf : not (eqb (bit_and (word frame 42) 1) 0) ≡ more = grind only read.0 in
+    let real : bit_and (word frame 42) 65529 ≡ 0 → ⊥ = λ zeroes.
+        let bits = atomic (word frame 42) zeroes in
+        let none : more ≡ false = grind only (bits.1, mf) in
+        omega only (bits.0, marked, final none, origin.0, info.0, limit) in
+    let suffix = drop 40 frame in
+    let next : byte suffix 0 ≡ byte h 6 =
+        get_or-drop 40 frame 0 0 ∙ (grind only keyed.0) in
+    let word_at : flags suffix ≡ word frame 42 =
+        grind only (get_or-drop 40 frame 2 0, get_or-drop 40 frame 3 0) in
+    let len : length suffix ≡ 8 + length payload = omega only (length-drop 40 frame, info.0) in
+    let fragment : (bit_and (flags suffix) 1 ≡ 0) ⊎
+                 ((8 < length suffix) × (length suffix % 8 ≡ 0)) =
+        grind only (word_at, mf, middle, positive, len) in
+    let walk : Walkable (key6 frame).src 44 suffix 8 =
+        (refl, inr (refl, omega, omega only len, rw next origin.3, fragment)) in
+    let ready : flags suffix / 8 ≡ 0 → UpperOK (byte suffix 0) (drop 8 suffix) = λ initial.
+        let bits = bit_and-div-two-pow 3 (word frame 42) 65528
+                  ∙ bit_and-two-pow-sub-one 13 (word frame 42 / 8) in
+        let at : off ≡ 0 = omega only (marked, word_at, aligned, bits, initial) in
+        rw (next, drop-drop 8 40 frame) (upper at) in
+    let result : Read6 frame =
+        (info.2 (omega only (limit, origin.0, origin.1)), info.1, walk, ready, real) in
+    (result, length-set (take 40 frame) 6 (byte frame 40)
+       ∙ length-take_of_le 40 frame (omega only info.0) ∙ sym size)
+
+-- Taking a whole option and appending a well-formed option stream
+-- preserves the byte recognizer, even for options with variable data.
+tlv_ok : (tag n : ℕ) (rest tail : Bytes) → (tag ≡ 0 → ⊥) → (tag ≡ 1 → ⊥)
+    → get_elem? rest 0 ≡ some n → 2 ≤ n → n ≤ length (tag ∷ rest)
+    → options tail ≡ true → options (take n (tag ∷ rest) ++ tail) ≡ true
+tlv_ok tag zero _ _ _ _ _ bound _ _ = absurd omega
+tlv_ok tag (suc zero) _ _ _ _ _ bound _ _ = absurd omega
+tlv_ok tag (suc (suc i)) [] tail _ _ _ _ bound _ = absurd omega
+tlv_ok tag (suc (suc i)) (n ∷ rest) tail not_end not_nop found _ bound ok =
+    let xs = take i rest in
+    let size = length-take_of_le i rest (omega only bound) in
+    let more = length-append xs tail in
+    let after : drop i (xs ++ tail) ≡ tail =
+        ap (λ j. drop j (xs ++ tail)) (sym size) ∙ drop_left xs tail in
+    grind only (skip i (xs ++ tail), not_end, not_nop, found, after, ok, size, more)
+
+abbrev Stream : Bytes → Type 0
+Stream xs = (ys : Bytes) → options ys ≡ true → options (xs ++ ys) ≡ true
+
+selected_ok : {original rest prefix : Bytes} → Selected original rest prefix
+    → Stream prefix × (length prefix + length rest ≤ length original)
+selected_ok fresh = (λ _ valid. valid, omega)
+selected_ok (nop prev) = ((selected_ok prev).0, omega only (selected_ok prev).1)
+selected_ok (tlv {rest = rest} {prefix = prefix} tag n prev not_end not_nop read lo hi) =
+    let prior = selected_ok prev in
+    let opt = take n (tag ∷ rest) in
+    let step : Stream (prefix ++ opt) =
+        λ ys valid. rw (append_assoc prefix opt ys)
+          (prior.0 (opt ++ ys) (tlv_ok tag n rest ys not_end not_nop read lo hi valid)) in
+    (λ ys valid. grind only (prior.0 ys valid, step ys valid),
+     grind only (prior.1, length-take_of_le n (tag ∷ rest) hi, length-append prefix opt,
+          length-drop n (tag ∷ rest), hi))
+
+padded_ok : (xs : Bytes) → Stream xs → options (pad xs) ≡ true
+padded_ok xs s =
+    grind only (s [ 0 ] refl, s [ 0, 0 ] refl, s [ 0, 0, 0 ] refl, s [] refl, append-nil xs)
+
+copied_ok : {original copied : Bytes} → Copied original copied → options copied ≡ true
+copied_ok (all {prefix = prefix} sel) = padded_ok prefix (selected_ok sel).0
+copied_ok (eol {prefix = prefix} sel) = padded_ok prefix (selected_ok sel).0
+
+-- An aligned checksum write adds the value of the two octets to
+-- the unbounded header sum with that word cleared.
+insert_sum : (i : ℕ) (xs : Bytes) (v : ℕ) → i + 2 ≤ length xs → i % 2 ≡ 0 → v ≤ 65535
+    → let blank = set (set xs i 0) (suc i) 0 in
+      raw true (put16 blank i v) ≡ raw true blank + v
+insert_sum _ [] _ fits _ _ = absurd omega
+insert_sum _ (x ∷ []) _ fits _ _ = absurd omega
+insert_sum zero (x ∷ y ∷ xs) v fits _ small = omega
+insert_sum (suc zero) (x ∷ y ∷ xs) v fits even _ = absurd omega
+insert_sum (suc (suc i)) (x ∷ y ∷ xs) v fits even small =
+    omega only (insert_sum i xs v (omega only fits) (omega only even) small)
+
+pub verified4 : (h : Bytes) (size : ℕ) → 20 ≤ length h
+    → checked (raw true (v4_header h size)) ≡ 0
+verified4 h size lo =
+    let v = set h 0 (64 + length h / 4) in
+    let n = length h + size in
+    let z = put16 v 2 n in
+    let sum = raw true (set (set z 10 0) 11 0) in
+    let a = length-set h 0 (64 + length h / 4) in
+    let b = size_put v 2 n (omega only (a, lo)) in
+    omega only (insert_sum 10 z (checked sum) (omega only (a, b, lo)) omega omega)
+
+-- Replacing fields in the first 12 bytes cannot change options.
+kept4 : (f : Bytes) (n : ℕ) → 20 ≤ length f → (j : ℕ) → (j ≡ 2) ⊎ (j ≡ 3) ⊎ (20 ≤ j)
+    → byte (v4_header f n) j ≡ byte (put16 (set f 0 (64 + length f / 4)) 2 (length f + n)) j
+kept4 f n lo j away =
+    let ver = 64 + length f / 4 in
+    let v = set f 0 ver in
+    let sized = put16 v 2 (length f + n) in
+    let hi = set sized 10 0 in
+    let blank = set hi 11 0 in
+    let room : 12 ≤ length blank = omega only (lo, length-set hi 11 0,
+        length-set sized 10 0, size_put v 2 (length f + n) (omega only (lo, length-set f 0 ver)),
+        length-set f 0 ver) in
+    keep blank 10 (checked (raw true blank)) j room (omega only away)
+      ∙ get_or-set-ne hi 11 j 0 0 (omega only away)
+      ∙ get_or-set-ne sized 10 j 0 0 (omega only away)
+
+v4_options : (h : Bytes) (n id flags : ℕ) → 20 ≤ length h → length h ≤ 60 → length h % 4 ≡ 0
+    → drop 20 (v4_header (put16 (put16 h 4 id) 6 flags) n) ≡ drop 20 h
+v4_options h n id flags lo hi aligned =
+    let start = put16 h 4 id in
+    let f = put16 start 6 flags in
+    let ver = 64 + length f / 4 in
+    let v = set f 0 ver in
+    let hdr = v4_header f n in
+    let a = size_put h 4 id (omega only lo) in
+    let b = size_put start 6 flags (omega only (a, lo)) ∙ a in
+    let size = (final4 f n (omega only (b, lo)) (omega only (b, hi)) (omega only (b, aligned))).0 ∙ b in
+    let same : length (drop 20 hdr) ≡ length (drop 20 h) =
+        omega only (size, length-drop 20 hdr, length-drop 20 h) in
+    bytes_eq (drop 20 hdr) (drop 20 h) same λ i fit.
+        let j = 20 + i in
+        get_or-drop 20 hdr i 0
+          ∙ kept4 f n (omega only (b, lo)) j omega
+          ∙ keep v 2 (length f + n) j (omega only (b, lo, length-set f 0 ver)) omega
+          ∙ get_or-set-ne f 0 j ver 0 omega
+          ∙ keep start 6 flags j (omega only (a, lo)) omega
+          ∙ keep h 4 id j (omega only lo) omega
+          ∙ sym (get_or-drop 20 h i 0)
+
+length4 : (f payload : Bytes) → 20 ≤ length f → length f ≤ 60 → length f % 4 ≡ 0
+    → let frame = v4_header f (length payload) ++ payload in field16 frame 2 (length frame)
+length4 f payload lo hi padded =
+    let ver = 64 + length f / 4 in
+    let v = set f 0 ver in
+    let n = length payload in
+    let total = length f + n in
+    let sized = put16 v 2 total in
+    let hdr = v4_header f n in
+    let a = length-set f 0 ver in
+    let low : 4 ≤ length v = omega only (a, lo) in
+    let b = size_put v 2 total low ∙ a in
+    let c = (final4 f n lo hi padded).0 in
+    let d = length-append sized payload in
+    let e = length-append hdr payload in
+    let correct = length_field v payload 2 total low in
+    let kept : (j : ℕ) → (j ≡ 2) ⊎ (j ≡ 3)
+             → get_elem? (hdr ++ payload) j ≡ get_elem? (sized ++ payload) j =
+        λ j at. get_elem?-eq-get_or (hdr ++ payload) 0 (omega only (at, e, c, lo))
+            ∙ ap some (get_or-append hdr payload 0 j (omega only (at, c, lo))
+                ∙ kept4 f n lo j (omega only at)
+                ∙ sym (get_or-append sized payload 0 j (omega only (at, b, lo))))
+            ∙ sym (get_elem?-eq-get_or (sized ++ payload) 0 (omega only (at, d, b, lo))) in
+    let len : length (hdr ++ payload) ≡ total = omega only (e, c) in
+    rw len (kept 2 (inl refl) ∙ correct.0, kept 3 (inr refl) ∙ correct.1)
+
+-- No generated fragment sets DF or the reserved bit.
+bits4 : (off : ℕ) (more : Bool) → off < 65536
+    → let w = bit_or (off / 8) (cond more 8192 0) in
+        (w < 16384) × (bit_and w 49152 ≡ 0) × (w ≡ 0 → (off / 8 ≡ 0) × (more ≡ false))
+bits4 off more small =
+    let w = bit_or (off / 8) (cond more 8192 0) in
+    let high = cond more 1 0 in
+    let plus : cond more 8192 0 ≡ high * 8192 = grind_qf in
+    let value : w ≡ high * 8192 + off / 8 =
+        bit_or_comm (off / 8) (cond more 8192 0) ∙ ap (λ i. bit_or i (off / 8)) plus
+        ∙ mul-two-pow-bit_or 13 high (off / 8) (omega only small) in
+    let low : w < 16384 = grind only (value, small) in
+    let a = bit_and-div-two-pow 14 w 49152 ∙ bit_and-two-pow-sub-one 2 (w / 16384) in
+    let b = bit_and-mod-two-pow 14 w 49152 ∙ bit_and-zero (w % 16384) in
+    (low, omega only (a, b, low), grind only value)
+
+readable4 : (h body payload : Bytes) (mtu id off : ℕ) (more : Bool)
+    → 20 ≤ length h → length h ≤ 60 → length h % 4 ≡ 0
+    → options (drop 20 h) ≡ true → mtu ≤ 65535 → (off ≡ 0 → mtu < length h + length body)
+    → 0 < length payload → off % 8 ≡ 0 → off < 65536
+    → (more ≡ false → off + length payload ≡ length body)
+    → let frame = wire (fragment_header h true 0 id off more) payload true in
+        length frame ≤ mtu → Read4 frame × (length (restore true (desc true frame)) ≡ length h)
+readable4 h body payload mtu id off more lo hi padded valid bound oversize positive aligned small final limit =
+    let w = bit_or (off / 8) (cond more 8192 0) in
+    let base = put16 h 4 id in
+    let f = put16 base 6 w in
+    let n = length payload in
+    let hdr = v4_header f n in
+    let frame = hdr ++ payload in
+    let a = size_put h 4 id (omega only lo) in
+    let b = size_put base 6 w (omega only (a, lo)) ∙ a in
+    let low : 20 ≤ length f = omega only (b, lo) in
+    let high : length f ≤ 60 = omega only (b, hi) in
+    let multiple : length f % 4 ≡ 0 = omega only (b, padded) in
+    let built = final4 f n low high multiple in
+    let len = built.0 ∙ b in
+    let total = length-append hdr payload in
+    let room : 20 ≤ length hdr = omega only (len, lo) in
+    let start = get_or-append hdr payload 0 0 (omega only room) ∙ built.1 in
+    let size : size4 frame ≡ length hdr = omega only (start, high, low, multiple, built.0) in
+    let header : take (size4 frame) frame ≡ hdr = ap (λ i. take i frame) size ∙ take_left hdr payload in
+    let first = get_elem?-eq-get_or frame 0 {n = 0} (omega only (room, total)) ∙ ap some start in
+    let bytes = v4_options h n id w lo hi padded in
+    let parsed : Frame4 frame (size4 frame) =
+        (omega only (size, room), omega only (size, len, hi), omega only (size, len, padded),
+         omega only (size, total), omega only (limit, bound), grind only (first, built.0, size),
+         length4 f payload low high multiple, rw (header, bytes) valid) in
+    let flags = bits4 off more small in
+    let field = append_word hdr payload 6 (omega only room) ∙ built.2
+        ∙ read_word (take 6 base) (drop 2 (drop 6 base)) 6 w
+            (length-take_of_le 6 base (omega only (a, lo))) (omega only flags.0) in
+    let real : word frame 6 ≡ 0 → ⊥ = λ blank.
+        let both = flags.2 (sym field ∙ blank) in
+        let at : off ≡ 0 = omega only (both.0, aligned) in
+        omega only (at, oversize at, final both.1, limit, total, len) in
+    let read : Read4 frame = (parsed, rw header (verified4 f n low), real, rw field flags.1) in
+    let count = length-set (set (take (size4 frame) frame) 6 0) 7 0
+              ∙ length-set (take (size4 frame) frame) 6 0 ∙ ap length header ∙ len in
+    (read, count)
+
+-- First frames use the full header. Later frames carry only complete
+-- options with the copy bit set, followed by fresh zero padding.
+piece_ok : (v4 : Bool) (h body copied payload : Bytes) (link mtu id off : ℕ) (more : Bool)
+    → Origin v4 h body mtu → Shape v4 h copied link → id < 4294967296
+    → (v4 ≡ true → Copied (drop 20 h) copied)
+    → 0 < length payload → off % 8 ≡ 0 → off + length payload ≤ length body
+    → (more ≡ true → length payload % 8 ≡ 0)
+    → (more ≡ false → off + length payload ≡ length body)
+    → let frame = wire (fragment_header (template h copied v4 off) v4 link id off more) payload v4 in
+        length frame ≤ mtu →
+        (v4 ≡ false → off ≡ 0 → UpperOK (byte h 6) (drop 48 frame)) →
+        Readable v4 frame × (off ≡ 0 → length (restore v4 (desc v4 frame)) ≡ length h)
+piece_ok false h body copied payload link mtu id off more origin shape width _ positive aligned fits middle final =
+    rw shape.1 (λ limit upper.
+        let ok = readable6 h body payload mtu id off more origin shape.0 width positive aligned fits middle final limit (upper refl) in
+        (ok.0, λ _. ok.1))
+piece_ok true h body copied payload link mtu id off more origin shape width copy positive aligned fits middle final = λ limit _.
+    let alt = take 20 h ++ copied in
+    let len = length-take_of_le 20 h shape.0 in
+    let total = length-append (take 20 h) copied in
+    let drop_alt : drop 20 alt ≡ copied = ap (λ i. drop i alt) (sym len) ∙ drop_left (take 20 h) copied in
+    let base = template h copied true off in
+    let when_first : off ≡ 0 → base ≡ h = grind_qf in
+    let opts : options (drop 20 base) ≡ true =
+        grind only (drop_alt, origin.2, copied_ok (copy refl)) in
+    let enough : off ≡ 0 → mtu < length base + length body = grind only (when_first, origin.0) in
+    let ok = readable4 base body payload mtu id off more
+       (grind only (shape, len, total)) (grind only (shape, len, total)) (grind only (shape, len, total))
+       opts (omega only (origin.0, origin.1)) enough positive aligned (omega only (origin.1, fits, positive))
+       final limit in
+    (ok.0, λ at. ok.1 ∙ ap length (when_first at))
+
+extend : (v4 : Bool) (frames : List Bytes) (x : Bytes) (n off : ℕ)
+    → Supported v4 frames → Readable v4 x
+    → (frames ≡ [] → off ≡ 0) → (off ≡ 0 → frames ≡ [])
+    → (0 < off → length (head v4 frames) ≡ n)
+    → (off ≡ 0 → length (restore v4 (desc v4 x)) ≡ n)
+    → Supported v4 (frames ++ [ x ]) × (length (head v4 (frames ++ [ x ])) ≡ n)
+extend v4 [] x n off _ ok empty _ _ last = ((ok, tt), last (empty refl))
+extend v4 (y ∷ ys) x n off good ok _ first prior _ =
+    let neq : off ≡ 0 → ⊥ = λ at. grind_qf (first at) in
+    let pos : 0 < off = grind only neq in
+    ((good.0, snoc v4 ys x good.1 ok), prior pos)
+    where
+        snoc : (v4 : Bool) (xs : List Bytes) (x : Bytes)
+            → Supported v4 xs → Readable v4 x → Supported v4 (xs ++ [ x ])
+        snoc v4 [] x _ ok = (ok, tt)
+        snoc v4 (y ∷ ys) x good ok = (good.0, snoc v4 ys x good.1 ok)
+
+-- The induction keeps track of the first header, which supplies the
+-- restored length even when the offset-zero frame arrives last.
+abbrev Progress : Bool → List Bytes → ℕ → ℕ → Type 0
+Progress v4 frames n off =
+    Supported v4 frames × (frames ≡ [] → off ≡ 0) × (off ≡ 0 → frames ≡ [])
+    × (0 < off → length (head v4 frames) ≡ n)
+
+nonempty : (xs : List Bytes) (x : Bytes) → xs ++ [ x ] ≡ [] → ⊥
+nonempty [] _ bad = grind_qf
+nonempty (_ ∷ _) _ bad = grind_qf
+
+abbrev FirstUpper : Bool → Bytes → List Bytes → Type 0
+FirstUpper v4 h frames = v4 ≡ false → (x : Bytes) (tail : List Bytes) →
+    frames ≡ x ∷ tail → UpperOK (byte h 6) (drop 48 x)
+
+prior_upper : (v4 : Bool) (h : Bytes) (xs : List Bytes) (x : Bytes)
+    → FirstUpper v4 h (xs ++ [ x ]) → FirstUpper v4 h xs
+prior_upper v4 h xs x valid v y ys eq =
+    valid v y (ys ++ [ x ]) (ap (λ zs. zs ++ [ x ]) eq)
+
+derive_frames : {h body copied : Bytes} {v4 : Bool} {link mtu id off : ℕ} {frames : List Bytes}
+    → Cuts h body copied v4 link mtu id off frames → Origin v4 h body mtu
+    → Shape v4 h copied link → id < 4294967296 → (v4 ≡ true → Copied (drop 20 h) copied)
+    → FirstUpper v4 h frames → Progress v4 frames (length h) off
+derive_frames begin _ _ _ _ _ = (tt, λ _. refl, λ _. refl, λ pos. absurd (omega only pos))
+derive_frames {h = h} {body = body} {copied = copied} {v4 = v4} {link = link} {mtu = mtu} {id = id}
+    (append {off = off} {frames = frames} n more x prior positive aligned fits middle _ final limit emitted)
+    origin shape width copy upper =
+    let payload = drop off (take (off + n) body) in
+    let len : length payload ≡ n =
+        omega only (length-drop off (take (off + n) body), length-take_of_le (off + n) body fits) in
+    let prev = derive_frames prior origin shape width copy (prior_upper v4 h frames x upper) in
+    let ok = piece_ok v4 h body copied payload link mtu id off more origin shape width copy
+         (omega only (len, positive)) aligned (omega only (len, fits))
+         (λ again. omega only (len, middle again)) (λ end. omega only (len, final end))
+         (omega only (limit, ap length emitted))
+         (λ v zero. rw (← emitted) (upper v x [] (rw (prev.2 zero) refl))) in
+    let next = extend v4 frames x (length h) off prev.0 (rw emitted ok.0)
+         prev.1 prev.2 prev.3 (rw emitted ok.1) in
+    (next.0, λ nil. absurd (nonempty frames x nil), λ at. absurd (omega only (positive, at)), λ _. next.1)
+
+fits_source : (v4 : Bool) (h body copied : Bytes) (link mtu : ℕ)
+    → Origin v4 h body mtu → Shape v4 h copied link → Fits v4 (length h) (length body)
+fits_source true h body copied link mtu origin shape = grind only (shape, origin.1)
+fits_source false h body copied link mtu origin shape = grind only (shape, origin.1)
+
+first_upper : {xs : Bytes} {mtu id : ℕ} {frames : List Bytes}
+    (s : Split xs mtu id frames) → Origin s.v4 s.header s.body mtu
+    → Shape s.v4 s.header s.copied s.link → FirstUpper s.v4 s.header frames
+first_upper {xs = xs} {mtu = mtu} s origin shape v x tail eq =
+    let size : Shape false s.header s.copied s.link = subst (λ flag. Shape flag s.header s.copied s.link) v shape in
+    let start : Terminal (byte s.header 6) =
+          (show_origin s.header s.body mtu (subst (λ flag. Origin flag s.header s.body mtu) v origin)) in
+    let next : byte s.header 6 ≡ byte xs 6 =
+         sym (get_or-append s.header s.body 0 6 (omega only size.0))
+         ∙ ap (λ ys. byte ys 6) s.partition in
+    rw next (s.firstUpper v (rw (← next) start) x tail eq)
+    where
+      show_origin : (h b : Bytes) (mtu : ℕ) → Origin false h b mtu → Terminal (byte h 6)
+      show_origin h b mtu good = good.3
+
+pub admission : {xs : Bytes} {mtu id : ℕ} {frames : List Bytes}
+    (s : Split xs mtu id frames) → Origin s.v4 s.header s.body mtu
+    → Shape s.v4 s.header s.copied s.link
+    → Supported s.v4 frames × Fits s.v4 (length (head s.v4 frames)) (length s.body)
+admission {mtu = mtu} s origin shape =
+    let ok = derive_frames s.complete origin shape s.width s.copying (first_upper s origin shape) in
+    (ok.0, rw (ok.3 s.nonempty) (fits_source s.v4 s.header s.body s.copied s.link mtu origin shape))
+
+-- The sender contract already ties the variable IPv4 options to the
+-- input header. Rounding up a selected subsequence preserves the bound.
+padding_bound : (xs : Bytes) → length xs ≤ 40 →
+    (length (pad xs) ≤ 40) × (length (pad xs) % 4 ≡ 0)
+padding_bound xs small =
+    grind only (small, length-append xs [ 0 ], length-append xs [ 0, 0 ], length-append xs [ 0, 0, 0 ])
+
+copied_bound : {original copied : Bytes} → Copied original copied → length original ≤ 40
+    → (length copied ≤ 40) × (length copied % 4 ≡ 0)
+copied_bound (all {prefix = prefix} sel) small =
+    padding_bound prefix (omega only (small, (selected_ok sel).1))
+copied_bound (eol {prefix = prefix} sel) small =
+    padding_bound prefix (omega only (small, (selected_ok sel).1))
+
+-- These are tests only on the original wire bytes. No obligation
+-- mentions the number, layout, validity or contents of emitted frames.
+abbrev pub DirectSource : Bytes → Type 0
+DirectSource xs = ipv4 xs ≡ false → Terminal (byte xs 6)
+
+pub conditions : {xs : Bytes} {mtu id : ℕ} {frames : List Bytes}
+    (s : Split xs mtu id frames) → DirectSource xs
+    → Origin s.v4 s.header s.body mtu × Shape s.v4 s.header s.copied s.link
+conditions {xs = xs} s direct =
+    let h = s.header in
+    let total = sym (ap length s.partition) ∙ length-append h s.body in
+    elim s.framing [
+        | inl v4 ↦
+            let ver : s.v4 ≡ true = grind only (s.family, v4.0, v4.3, v4.5,
+                 get_elem?-eq-get_or xs 0 {n = 0} (omega only (v4.0, v4.3))) in
+            let eq = s.split4 ver in
+            let len = ap length eq ∙ length-take_of_le (ihl xs) xs v4.3 in
+            let copy = copied_bound (s.copying ver) (omega only (len, v4.1, length-drop 20 h)) in
+            let ok : options (drop 20 h) ≡ true = rw eq v4.7 in
+            rw ver ((omega only (s.oversized, total), omega only (total, v4.4), ok),
+                (omega only (len, v4.0), omega only (len, v4.1), omega only (len, v4.2), copy.0, copy.1))
+        | inr v6 ↦
+            let ver : ipv4 xs ≡ false = grind only v6.3 in
+            let p = direct ver in
+            let shape = s.split6 (s.family ∙ ver) p in
+            let first : byte h 0 ≡ byte xs 0 =
+                sym (get_or-append h s.body 0 0 (omega only shape.0)) ∙ ap (λ ys. byte ys 0) s.partition in
+            let next : byte h 6 ≡ byte xs 6 =
+                sym (get_or-append h s.body 0 6 (omega only shape.0)) ∙ ap (λ ys. byte ys 6) s.partition in
+            rw (s.family ∙ ver) ((omega only (s.oversized, total, shape.0),
+                omega only (v6.1, total, shape.0), rw first v6.3, rw next p), shape)
+    ]
+
+-- Composition with the sender and receiver postconditions now needs
+-- only the original packet profile and the delivery permutation.
+pub source : {xs : Bytes} {mtu id : ℕ} {frames arrivals : List Bytes}
+    (s : Split xs mtu id frames) → DirectSource xs → Permᴰ frames arrivals
+    → Deliverable (plan s.v4 s.header s.body id frames) arrivals
+source s direct order =
+    let start = conditions s direct in
+    let ok = admission s start.0 start.1 in
+    transit s start.1 ok.0 ok.1 order

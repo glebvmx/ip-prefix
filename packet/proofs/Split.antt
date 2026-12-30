@@ -23,7 +23,7 @@ pub walk-returns-then-len-ne0-clause-accepts {𝓁} : goals.walk-returns-then-le
 walk-returns-then-len-ne0-clause-accepts h e bad ready =
     let ext = h.in-Some.field-0 in
     let hdr = ext.bytes.now in
-    grind (h.loop-protocol.invariant.1 ready,
+    grind (h.loop-protocol.invariant.0.1 ready,
            get_or-append hdr ext.rest.now 0 2 grind_qf, get_or-append hdr ext.rest.now 0 3 grind_qf,
            get_elem?-eq-get_or hdr 0 {n = 2} grind_qf, get_elem?-eq-get_or hdr 0 {n = 3} grind_qf)
 

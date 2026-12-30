@@ -1,0 +1,120 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, suc, ◌≤◌, ◌<◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌*◌, bit_or, bit_and
+from native.Bits use bit_or_self, bit_or_assoc, bit_or_comm, bit_and_comm, bit_and-bit_or_self
+from native.Bool use eqb
+from native.List use length, take, drop, set, take_left, drop_left, length-append, length-set
+from std.Path use ◌≡◌, ap, sym, refl, ◌∙◌, subst
+from std.List use List, [], ◌∷◌, ◌++◌, Permᴰ
+use std.List.Permᴰ
+from std.Bool use Bool, true, false, cond, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from Rattle.rattler_packet.specs use Eligible, ipv4, changed, write4, Recomputed, updated_check
+from Rattle.rattler_forward.specs use raw, checked
+from Rattle.rattler_datagram.specs.Wire use
+    Bytes, Fragment, mask, byte, restore, adjusted, wire, put16, v4_header
+from Rattle.rattler_datagram.specs.Read use Readable, desc, size4
+
+-- The router may mark an ECN-capable packet after a successful hop.
+-- A mark on IPv4 requires a new checksum over the complete header.
+abbrev pub paint : Bool → Bool → ℕ → ℕ
+paint v4 on tc = cond on (bit_or tc (mask v4)) tc
+
+abbrev pub seal : Bytes → Bytes
+seal xs =
+    let zero = set (set xs 10 0) 11 0 in
+    let c = checked (raw true (take (size4 xs) zero)) in
+    set (set zero 10 (c / 256 % 256)) 11 (c % 256)
+
+abbrev pub notify : Bool → Bool → Bytes → Bytes
+notify v4 on xs =
+    let painted = set xs 1 (paint v4 true (byte xs 1)) in
+    cond on (cond v4 (seal painted) painted) xs
+
+-- An edit leaves the checksum bytes as parameters. A fragment and
+-- the whole datagram have different lengths and checksums.
+abbrev pub edit : Bool → Bool → ℕ → ℕ → Bytes → Bytes
+edit true on hi lo xs =
+    set (set (set (set xs 1 (paint true on (byte xs 1))) 8 (byte xs 8 - 1)) 10 hi) 11 lo
+edit false on hi lo xs = set (set xs 1 (paint false on (byte xs 1))) 7 (byte xs 7 - 1)
+
+-- Expose enough of an options-bearing header to reduce both checksum
+-- bytes by definition, without imposing a fixed IHL.
+abbrev pub twelve : ℕ → ℕ
+twelve n = suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc n)))))))))))
+
+-- Split off the common prefix touched by forwarding and ECN.
+pub prefix : {P : Bytes → Type 0} (xs : Bytes) → 12 ≤ length xs
+    → ((a b c d e f g h i j k l : ℕ) (tail : Bytes)
+        → P (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ i ∷ j ∷ k ∷ l ∷ tail)) → P xs
+prefix [] bad _ = absurd omega
+prefix (_ ∷ []) bad _ = absurd omega
+prefix (_ ∷ _ ∷ []) bad _ = absurd omega
+prefix (_ ∷ _ ∷ _ ∷ []) bad _ = absurd omega
+prefix (_ ∷ _ ∷ _ ∷ _ ∷ []) bad _ = absurd omega
+prefix (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ []) bad _ = absurd omega
+prefix (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ []) bad _ = absurd omega
+prefix (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ []) bad _ = absurd omega
+prefix (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ []) bad _ = absurd omega
+prefix (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ []) bad _ = absurd omega
+prefix (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ []) bad _ = absurd omega
+prefix (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ []) bad _ = absurd omega
+prefix (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ i ∷ j ∷ k ∷ l ∷ tail) _ apply =
+    apply a b c d e f g h i j k l tail
+
+pub sent : (v4 on : Bool) (xs : Bytes)
+    → 12 ≤ length xs → ipv4 xs ≡ v4
+    → let ys = notify v4 on (changed xs) in ys ≡ edit v4 on (byte ys 10) (byte ys 11) xs
+sent v4 on xs room ver =
+    prefix {P = λ x. ipv4 x ≡ v4 →
+        let y = notify v4 on (changed x) in y ≡ edit v4 on (byte y 10) (byte y 11) x}
+        xs room (λ a b c d e f g h i j k l tail eq. rw eq (run v4 on a b c d e f g h i j k l tail)) ver
+    where
+      run : (v s : Bool) (a b c d e f g h i j k l : ℕ) (tail : Bytes)
+        → let x = a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ i ∷ j ∷ k ∷ l ∷ tail in
+           let y = notify v s (cond v (write4 x (updated_check x)) (set x 7 (h - 1))) in
+             y ≡ edit v s (byte y 10) (byte y 11) x
+      run true true _ _ _ _ _ _ _ _ _ _ _ _ _ = refl
+      run true false _ _ _ _ _ _ _ _ _ _ _ _ _ = refl
+      run false true _ _ _ _ _ _ _ _ _ _ _ _ _ = refl
+      run false false _ _ _ _ _ _ _ _ _ _ _ _ _ = refl
+
+pub marked_code : (v4 : Bool) (tc : ℕ) → bit_and (paint v4 true tc) (mask v4) ≡ mask v4
+marked_code v4 tc = rw (bit_or_comm tc (mask v4))
+    (bit_and_comm (bit_or (mask v4) tc) (mask v4) ∙ bit_and-bit_or_self (mask v4) tc)
+
+pub record Preserved (v4 : Bool) (xs ys : Bytes) (on : Bool) (hi lo : ℕ) : Type 0 where
+    pub key : (desc v4 ys).key ≡ (desc v4 xs).key
+    pub payload : (desc v4 ys).bytes ≡ (desc v4 xs).bytes
+    pub offset : (desc v4 ys).offset ≡ (desc v4 xs).offset
+    pub more : (desc v4 ys).more ≡ (desc v4 xs).more
+    pub tc : byte ys 1 ≡ paint v4 on (byte xs 1)
+    pub header : restore v4 (desc v4 ys) ≡ edit v4 on hi lo (restore v4 (desc v4 xs))
+
+-- Both families place all changed fields before the first address.
+-- Clear IPv4 fragment flags after the hop or before it, with the
+-- same result. IPv6 restores byte six, disjoint from Hop Limit.
+prefix4 : (on : Bool) (hi lo n a b c d e f g h i j k l : ℕ) (t : Bytes)
+    → let x = a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ i ∷ j ∷ k ∷ l ∷ t in
+       let y = edit true on hi lo x in
+         (drop (twelve n) y ≡ drop (twelve n) x)
+       × (set (set (take (twelve n) y) 6 0) 7 0 ≡ edit true on hi lo (set (set (take (twelve n) x) 6 0) 7 0))
+prefix4 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = (refl, refl)
+
+pub stable : (v4 on : Bool) (hi lo : ℕ) (xs : Bytes)
+    → 12 ≤ length xs → (v4 ≡ true → 12 ≤ size4 xs)
+    → Preserved v4 xs (edit v4 on hi lo xs) on hi lo
+stable false on hi lo xs room _ =
+    prefix {P = λ x. Preserved false x (edit false on hi lo x) on hi lo} xs room
+      λ a b c d e f g h i j k l t. record {
+          key = refl; payload = refl; offset = refl; more = refl; tc = refl; header = refl
+      }
+stable true on hi lo xs room wide =
+    prefix {P = λ x. 12 ≤ size4 x → Preserved true x (edit true on hi lo x) on hi lo} xs room
+      (λ a b c d e f g h i j k l t bound.
+        let n = a % 16 * 4 in
+        let parts = prefix4 on hi lo (n - 12) a b c d e f g h i j k l t in
+        let at : twelve (n - 12) ≡ n = omega only bound in
+        record {
+            key = refl; payload = rw (← at) parts.0; offset = refl; more = refl; tc = refl;
+            header = rw (← at) parts.1
+        }) (wide refl)

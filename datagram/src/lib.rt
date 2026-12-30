@@ -74,12 +74,16 @@ fn finish(mut header: Vec<u8>, body: &[u8], v4: bool) -> Result<Vec<u8>, Error>
 // Check common upper-layer header lengths on both send and receive. For
 // opaque protocols the caller must validate the upper-layer boundary.
 fn upper_size(upper: Upper<'_>) -> Result<usize, Error>
-    ensures opaque { (e : _) → result ≡ Err e → ¬ specs.Opaque upper.protocol }
+    ensures accepts { (e : _) → result ≡ Err e → ¬ specs.UpperOK upper.protocol upper.data.now }
+    ensures valid { (n : ℕ) → result ≡ Ok n → specs.UpperOK upper.protocol upper.data.now }
+    ensures prefix {
+        (n : ℕ) → result ≡ Ok n → (k : ℕ) → n ≤ k → k ≤ length upper.data.now →
+        specs.UpperOK upper.protocol (specs.take k upper.data.now) }
 {
     let n = match upper.protocol {
         6 => {
             if upper.data.len() < 20 { return Err(Error::Truncated); }
-            let n = (upper.data[12] >> 4) as usize * 4;
+            let n = (byte(upper.data, 12) >> 4) as usize * 4;
             if n < 20 { return Err(Error::Length); }
             n
         }
@@ -89,9 +93,9 @@ fn upper_size(upper: Upper<'_>) -> Result<usize, Error>
             // RFC 4340 §§5.1–5.6. Data Offset includes options and
             // type-specific fields. Only Data, Ack and DataAck allow X=0.
             if upper.data.len() < 12 { return Err(Error::Truncated); }
-            let n = upper.data[4] as usize * 4;
-            let kind = (upper.data[8] >> 1) & 15;
-            let extended = upper.data[8] & 1 != 0;
+            let n = byte(upper.data, 4) as usize * 4;
+            let kind = (byte(upper.data, 8) >> 1) & 15;
+            let extended = byte(upper.data, 8) & 1 != 0;
             let min = match (kind, extended) {
                 (2, false) => 12,
                 (2, true) | (3 | 4, false) => 16,
@@ -111,7 +115,14 @@ fn upper_size(upper: Upper<'_>) -> Result<usize, Error>
 
 // Position of the last per-fragment header's Next Header octet, and end
 // of that header. Include pre-routing Destination Options when present.
-fn layout6(p: Packet<'_>) -> Result<(usize, usize, usize), Error> {
+fn layout6(p: Packet<'_>) -> Result<(usize, usize, usize), Error>
+    ensures direct { (v : _) → result ≡ Ok v → specs.Direct p.next → (v.1 ≡ 40) × (v.0 ≡ 6) }
+    ensures first {
+        (v : _) → result ≡ Ok v → specs.Direct p.next → (k : ℕ) →
+        v.2 ≤ length p.raw.now - length p.payload.now + k → k ≤ length p.payload.now →
+        specs.UpperOK p.next (specs.take k p.payload.now)
+    }
+{
     let upper = walk(p, 7)?;
     let raw = p.wire();
     if raw.len() > 65575 || raw.len() < upper.data.len() { return Err(Error::Length); }
@@ -238,6 +249,8 @@ fn word(xs: &[u8], i: usize) -> u16
 /// Extract a real fragment for the streaming slot API. Never merge an atomic
 /// IPv6 fragment with the state of another datagram bearing the same ID.
 pub fn part(p: Packet<'_>) -> Result<Part<'_>, Error>
+    ensures extended {
+        (f : specs.Fragment) → specs.Parsed6 p.raw.now p.payload.now p.src p.dst p.next f → result ≡ Ok f }
     ensures accepts {
         (v4 : Bool) → specs.Input v4 p.raw.now p.header.now p.payload.now p.src p.dst p.next →
         result ≡ Ok (specs.desc v4 p.raw.now)
@@ -289,7 +302,7 @@ pub fn part(p: Packet<'_>) -> Result<Part<'_>, Error>
 }
 
 fn decode(xs: &[u8]) -> Result<Part<'_>, Error>
-    ensures accepts { (v4 : Bool) → specs.Readable v4 xs.now → result ≡ Ok (specs.desc v4 xs.now) }
+    ensures accepts { (v4 : Bool) (f : specs.Fragment) → specs.Decode v4 xs.now f → result ≡ Ok f }
     ensures layout { (f : _) → result ≡ Ok f → specs.Layout xs.now f }
     ensures flow { (f : _) → result ≡ Ok f → specs.Endpoints xs.now f.key }
 {
@@ -363,7 +376,7 @@ impl Metadata {
 /// explicitly budgeted Reassembly slot with caller-supplied monotonic time.
 pub fn reassemble(batch: &[Vec<u8>]) -> Result<Vec<u8>, Error>
     ensures exact { (out : _) → result ≡ Ok out → specs.Assembled batch.now out }
-    ensures delivered { (p : specs.Plan) → specs.Deliverable p batch.now → result ≡ Ok (specs.expected p) }
+    ensures delivered { (p : specs.Journey) → specs.Arrivals p batch.now → result ≡ Ok (specs.arrived p) }
 {
     if batch.len() > 8192 { return Err(Error::Fragment); }
     let Some((packet, _)) = batch.split_first() else { return Err(Error::Fragment); };

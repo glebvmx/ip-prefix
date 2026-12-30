@@ -1,12 +1,13 @@
 -- SPDX-License-Identifier: Apache-2.0
-from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌, ◌%◌, ◌*◌, bit_and
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌, ◌%◌, ◌*◌, ◌/◌, bit_and
 from native.List use length, take, drop
 from native.Bool use eqb
 from std.Bool use true, false, not, Bool, cond
 from std.Logic use inl, inr
 from std.Path use ◌≡◌
+from Rattle.rattler_datagram.specs.Upper use UpperOK
 from Rattle.rattler_datagram.specs.Wire use Bytes, Fragment, is_v4, byte, word, identifier
-from Rattle.rattler_packet.specs use Frame4, Frame6, Walkable, View, view4, view6
+from Rattle.rattler_packet.specs use Frame4, Frame6, flags, Walkable, View, view4, view6
 from Rattle.rattler_forward.specs use raw, checked
 from Rattle.std.specs.System.Net use of_octets
 from Rattle.rattler_fragments.specs use Addr, Key
@@ -39,11 +40,6 @@ desc v4 xs =
                 more = not (eqb (bit_and (word xs 42) 1) 0); bytes = drop 48 xs;
                 base = take 40 xs; link = 6; next = byte xs 40 })
 
--- Protocols without a transport-specific minimum in upper_size.
-abbrev pub Opaque : ℕ → Type 0
-Opaque n = (n ≡ 6 → ⊥) × (n ≡ 17 → ⊥) × (n ≡ 58 → ⊥)
-         × (n ≡ 33 → ⊥) × (n ≡ 132 → ⊥) × (n ≡ 136 → ⊥)
-
 abbrev pub Read4 : Bytes → Type 0
 Read4 xs = Frame4 xs (size4 xs) × (checked (raw true (take (size4 xs) xs)) ≡ 0)
     × (word xs 6 ≡ 0 → ⊥) × (bit_and (word xs 6) 49152 ≡ 0)
@@ -51,7 +47,7 @@ Read4 xs = Frame4 xs (size4 xs) × (checked (raw true (take (size4 xs) xs)) ≡ 
 abbrev pub Read6 : Bytes → Type 0
 Read6 xs = Frame6 xs (byte xs 0) × (byte xs 6 ≡ 44)
     × Walkable (key6 xs).src 44 (drop 40 xs) 8
-    × Opaque (byte (drop 40 xs) 0)
+    × (flags (drop 40 xs) / 8 ≡ 0 → UpperOK (byte (drop 40 xs) 0) (drop 8 (drop 40 xs)))
     × (bit_and (word xs 42) 65529 ≡ 0 → ⊥)
 
 abbrev pub Readable : Bool → Bytes → Type 0

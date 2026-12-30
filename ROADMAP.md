@@ -15,16 +15,20 @@
 | Acceptance in any arrival order | 0.4.0 | [Sender to receiver theorem and conditions](datagram/README.md#when-delivery-is-guaranteed), [delivery tests](oracle/delivery_test.go) |
 | Exact forwarding bytes | 0.4.0 | [Hop mutation, checksum recomputation and rejection](packet/proofs/Forward.antt) |
 | Packed lookup latency | 0.4.0 | [256 paired Go comparisons](benchmarks/latency/README.md). Keep the verified binary trie. |
+| Source admission | 0.5.0 | [Successful split and direct source profile](datagram/specs/Admission.antt), including IPv4 options and IPv6 first-header bounds |
+| Extended IPv6 reception | 0.5.0 | [Exact bounded walk](packet/specs/Walk.antt), [variable Fragment offset](datagram/specs/Extended.antt) and [reordered delivery with CE](datagram/proofs/ChainWitness.antt) |
+| One-hop delivery | 0.5.0 | [Forwarding and assembly commute under explicit conditions](datagram/specs/EndToEnd.antt), [Go comparison](oracle/relay_test.go) |
+| Skipped-bit lookup | 0.5.0 | [32 tables across four distributions](benchmarks/guarded/README.md). Retain the verified binary trie. |
 
 ## Further work
 
-- Derive the frame admission predicates directly from the source
-  packet and MTU. Extend acceptance to IPv6 extension chains and
-  transport-specific first-fragment requirements.
-- Connect forwarding of each fragment to forwarding the whole datagram,
-  including a network marking some fragments CE.
-- Measure an index that tests skipped bits before descending, across
-  multiple route distributions. A production change would also require
-  a proof of equivalence to reference LPM.
+- Derive the variable-offset IPv6 receive conditions from the source
+  split, including extension headers before and after Fragment. Extend
+  one-hop equivalence to those chains.
+- Characterize successful source fragmentation from the original packet,
+  ID and MTU, including exact first-header cutoffs.
+- Evaluate guarded descent in native Rattler. Require equivalence to
+  reference LPM and measured construction, lookup and memory costs
+  before changing the production index.
 
 Live changes in consumers require a separate task for each project.

@@ -11,8 +11,10 @@ for doc in LICENSE README.md README.ru.md DESIGN.md PROOFS.md ROADMAP.md docs/{R
 done
 test -z "$(gofmt -l oracle benchmarks)"
 go vet ./...
+sha256sum --strict --quiet -c benchmarks/guarded/recorder-inputs.sha256
+go vet -tags=guarded ./benchmarks
 go test -count=1 -run '^Test(Last|LPM|Intersection|Aggregate|CoverSmallDomain)$' ./oracle
-go test -count=1 ./benchmarks
+go test -tags=guarded -count=1 ./benchmarks
 awk 'length($1) != 64 || $1 !~ /^[0-9a-f]+$/ || NF != 2 {exit 1} {print $2}' ci/stand/proofs.sha256 |
     cmp - <(sed 's|^|bazel-bin/|' ci/stand/artifacts)
 if grep -Ern '(proved[[:space:]]*=[[:space:]]*False|unproved[[:space:]]*=|axioms[[:space:]]*=|--allow-(holes|axioms))' \

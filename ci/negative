@@ -76,3 +76,9 @@ echo 'rejected refusal to reassemble a valid two-fragment batch'
 mutate packet 'let check = u16' 'if hops == 1 { return Err(Error::ChainLimit); } let check = u16' \
     'forward-returns-then-hops-eq1-clause-accepts-goal' forward
 echo 'rejected refusal to forward a valid IPv4 packet with TTL 2'
+mutate packet 'return Err(Error::ChainLimit); }' \
+    'return Err(Error::ChainLimit); } if protocol == 43 { return Err(Error::ExtensionOrder); }' \
+    'walk-returns-then-protocol-eq43-clause-accepts_route-goal' routing
+echo 'rejected refusal to walk a valid IPv6 Routing header'
+mutate datagram '132 => 12' '132 => 13' 'upper_size-returns-then-len-n-clause-accepts-goal' sctp
+echo 'rejected refusal to accept a 12-byte SCTP common header'

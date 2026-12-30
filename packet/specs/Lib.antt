@@ -1,9 +1,11 @@
 -- SPDX-License-Identifier: Apache-2.0
 pub mod Options
+pub mod Walk
+pub from Walk use *
 pub from Options use options
 pub from native.List use get_elem?, get_or, take, drop
 from Prim.Native.Nat use ℕ, ◌+◌, ◌/◌, ◌*◌, ◌%◌, ◌≤◌, ◌-◌, ◌<◌, bit_and
-from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from Rattle.core.specs.Numbers.Bits use big_endian
 from Rattle.std.specs.System.Net use of_octets
 pub from Rattle.std.specs.System.NetRanges use is_v4
 from Rattle.rattler_ip.specs.Network use Addr
@@ -15,9 +17,6 @@ from std.Option use some
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Path use ◌≡◌
 from std.Logic use inl, inr, ◌⊎◌
-
-abbrev pub Octets : Type 0
-Octets = List ℕ
 
 abbrev pub field16 : Octets → ℕ → ℕ → Type 0
 field16 bs start n =
@@ -132,12 +131,6 @@ Extent kind xs size =
 
 -- Stop at upper-layer and opaque protocols. Walkable is sufficient:
 -- an IPv6 packet with either no extension or exactly one Fragment header.
-abbrev pub Terminal : ℕ → Type 0
-Terminal kind = (kind ≡ 0 → ⊥) × (kind ≡ 43 → ⊥) × (kind ≡ 44 → ⊥)
-              × (kind ≡ 51 → ⊥) × (kind ≡ 60 → ⊥)
-
-abbrev pub flags : Octets → ℕ
-flags xs = of_big_endian [ get_or xs 2 0, get_or xs 3 0 ]
 
 abbrev pub Walkable : Addr → ℕ → Octets → ℕ → Type 0
 Walkable src kind xs limit = (is_v4 src ≡ false) ×
@@ -149,7 +142,8 @@ abbrev pub Walking : Addr → ℕ → Octets → ℕ → ℕ → Octets → ℕ 
 Walking src first payload limit protocol xs count fragmented =
     (count ≤ limit) × (Walkable src first payload limit →
       (((count ≡ 0) × (protocol ≡ first) × (xs ≡ payload) × (fragmented ≡ false))
-       ⊎ ((count ≡ 1) × (first ≡ 44) × (protocol ≡ get_or payload 0 0) × (xs ≡ drop 8 payload))))
+       ⊎ ((count ≡ 1) × (first ≡ 44) × (protocol ≡ get_or payload 0 0)
+         × (xs ≡ drop 8 payload) × (flags payload / 8 ≡ 0))))
 
 -- Forwarding is specified entirely on the bytes at entry.
 abbrev pub ipv4 : Octets → Bool
