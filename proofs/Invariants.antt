@@ -1,0 +1,28 @@
+-- SPDX-License-Identifier: Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.rattler_ip.crate.given use lpm-given, compact-given, insert-size-type
+from Rattle.rattler_ip.specs use scan, stack, consume, normalize_all
+from Prim.Native.Nat use ◌+◌, ◌≤◌, ◌-◌
+from native.List use length, drop
+from std.List use []
+from std.Path use ◌≡◌
+from std.Option use none
+
+abbrev pub lpm {𝓁} : lpm-given {𝓁, _}
+lpm = record {
+    loop-item = λ now.
+        (scan now.addr now.index now.best now.item-iterator ≡ scan now.addr 0 none now.table.now)
+        × (now.index + length now.item-iterator ≡ length now.table.now);
+}
+
+abbrev pub compact {𝓁} : compact-given {𝓁, _}
+compact = record {
+  loop-read = λ now. (now.used ≤ now.read) × (now.read ≤ length now.table.old)
+      × (consume (stack now.used now.table.old) (normalize_all (drop now.read now.table.old))
+          ≡ consume [] (normalize_all now.args.table.old));
+  loop-read-measure = λ now. length now.table - now.read;
+}
+
+abbrev pub insert-size {𝓁} : insert-size-type {𝓁}
+insert-size table size p = size

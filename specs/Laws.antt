@@ -1,0 +1,90 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌-◌, ◌+◌, ◌*◌, ◌/◌, ◌^◌, ◌≤◌, ◌<◌
+from native.Nat use mul-div_cancel, pow-le-pow_right, pow-add, div-div-eq-div-mul, le-div_iff_mul-le, div-lt_iff_lt-mul
+from std.Path use refl, ap, sym, ◌≡◌, ◌∙◌
+from std.Bool use true, false, ◌||◌
+from std.Logic use inl, inr, ◌↔◌, ◌⊎◌
+from Rattle.rattler_ip.specs.Network use Prefix, Addr, block, base, width, number, member, masked, subnet, overlap, parent
+
+positive : (n : ℕ) → 0 < 2 ^ n
+positive n = pow-le-pow_right {n = 2} omega {i = 0} {j = n} omega
+
+pub block_base : (w k n : ℕ) → block w k (base w k n) ≡ block w k n
+block_base w k n = mul-div_cancel (block w k n) (positive (w - k))
+
+pub base_twice : (w k n : ℕ) → base w k (base w k n) ≡ base w k n
+base_twice w k n = ap (λ z. z * 2 ^ (w - k)) (block_base w k n)
+
+pub mask_twice : (p : Prefix) → masked (masked p) ≡ masked p
+mask_twice (record { addr = inl n; bits = k }) =
+  ap (λ z. record { addr = inl z; bits = k }) (base_twice 32 k n)
+mask_twice (record { addr = inr n; bits = k }) =
+  ap (λ z. record { addr = inr z; bits = k }) (base_twice 128 k n)
+
+pub mask_member : (p : Prefix) (x : Addr) → member (masked p) x ≡ member p x
+mask_member (record { addr = inl n; bits = k }) x = rw (block_base 32 k n) refl
+mask_member (record { addr = inr n; bits = k }) x = rw (block_base 128 k n) refl
+
+-- Integer division by the address count names exactly the half-open interval.
+pub in_interval : (w k n x : ℕ) → (block w k n ≡ block w k x) ↔
+    ((base w k n ≤ x) × (x < (block w k n + 1) * 2 ^ (w - k)))
+in_interval w k n x =
+  let lo = le-div_iff_mul-le {k = 2 ^ (w - k)} {x = block w k n} {y = x} (positive (w - k)) in
+  let hi = div-lt_iff_lt-mul {k = 2 ^ (w - k)} {x = x} {y = block w k n + 1} (positive (w - k)) in
+  (λ e. (lo.0 (omega only e), hi.0 (omega only e)),
+   λ h. omega only (lo.1 h.0, hi.1 h.1))
+
+pub membership : (p : Prefix) (x : Addr) → (member p x ≡ true) ↔
+    ((width p.addr ≡ width x) ×
+     (base (width p.addr) p.bits (number p.addr) ≤ number x) ×
+     (number x < (block (width p.addr) p.bits (number p.addr) + 1) * 2 ^ (width p.addr - p.bits)))
+membership p x =
+  let range = in_interval (width p.addr) p.bits (number p.addr) (number x) in
+  (λ h. (grind_qf, (range.0 grind_qf).0, (range.0 grind_qf).1), λ h. grind_qf (h.0, range.1 (h.1, h.2)))
+
+pub overlap_symmetric : (p q : Prefix) → overlap p q ≡ overlap q p
+overlap_symmetric p q = grind_qf
+
+shorter : (w a b n x : ℕ) → a ≤ b → block w b n ≡ block w b x → block w a n ≡ block w a x
+shorter w a b n x le hit =
+  let d = w - a - (w - b) in
+  let sum : w - b + d ≡ w - a = omega only le in
+  let shrink = λ (z : ℕ). div-div-eq-div-mul z (2 ^ (w - b)) (2 ^ d)
+        ∙ ap (λ t. z / t) (sym (pow-add 2 (w - b) d) ∙ ap (λ t. 2 ^ t) sum) in
+  sym (shrink n) ∙ ap (λ z. z / 2 ^ d) hit ∙ shrink x
+
+pub covered : (p q : Prefix) (x : Addr) → subnet p q ≡ true → member p x ≡ true → member q x ≡ true
+covered p q x sub hit =
+  let shrunk = shorter (width p.addr) q.bits p.bits (number p.addr) (number x) grind_qf grind_qf in
+  grind_qf shrunk
+
+pub subnet_transitive : (p q r : Prefix) → subnet p q ≡ true → subnet q r ≡ true → subnet p r ≡ true
+subnet_transitive p q r pq qr = grind_qf (covered q r p.addr qr grind_qf)
+
+half : (w k x : ℕ) → 0 < k → k ≤ w → block w (k - 1) x ≡ block w k x / 2
+half w k x pos bound =
+  let e : w - (k - 1) ≡ w - k + 1 = omega in
+  ap (λ t. x / t) (ap (λ t. 2 ^ t) e ∙ pow-add 2 (w - k) 1)
+    ∙ sym (div-div-eq-div-mul x (2 ^ (w - k)) 2)
+
+pub siblings : (p q : Prefix) (x : Addr) → p.bits ≡ q.bits → 0 < p.bits → p.bits ≤ width p.addr
+    → subnet p q ≡ false → member (parent p) q.addr ≡ true
+    → member (parent p) x ≡ (member p x || member q x)
+siblings p q x equal pos bound distinct pair =
+  let halve = λ (v : Addr). half (width p.addr) p.bits (number v) pos bound in
+  grind_qf (halve p.addr, halve q.addr, halve x)
+
+pub intersect_left : (p q : Prefix) (x : Addr) → subnet p q ≡ true →
+    (member p x ≡ true) ↔ ((member p x ≡ true) × (member q x ≡ true))
+intersect_left p q x sub = (λ h. (h, covered p q x sub h), λ h. h.0)
+
+-- A common witness forces at least one containment direction.
+pub shared : (p q : Prefix) (x : Addr) → member p x ≡ true → member q x ≡ true → overlap p q ≡ true
+shared p q x a b =
+  elim (order p.bits q.bits) [
+    inl le ↦ grind_qf (shorter (width q.addr) p.bits q.bits (number q.addr) (number x) le grind_qf)
+  | inr ge ↦ grind_qf (shorter (width p.addr) q.bits p.bits (number p.addr) (number x) ge grind_qf)
+  ]
+  where
+    order : (a b : ℕ) → a ≤ b ⊎ b ≤ a
+    order a b = omega

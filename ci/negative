@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Each failure must specifically identify the intentionally false statement.
+set -euo pipefail
+fixture=$(mktemp -d ci_negative_XXXXXXXX)
+trap 'rm -rf -- "$fixture"' EXIT
+mkdir -p "$fixture/src" "$fixture/proofs"
+cp driver/proofs/Lib.antt "$fixture/proofs/"
+cat >"$fixture/BUILD.bazel" <<'BUILD'
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+rattle_binary(name = "reject", deps = ["//:rattler_ip", "@rattle//library/std"])
+BUILD
+cat >"$fixture/src/main.rt" <<'SOURCE'
+#![total]
+use rattler_ip::cidr_contains;
+fn main() -> u8
+    ensures { result ≡ 1 }
+{
+    if cidr_contains(0, 0, 33) { 1 } else { 0 }
+}
+SOURCE
+reject() {
+    log=$1
+    if ci/bazel "//$fixture:reject" >"$log" 2>&1; then
+        echo "false claim accepted" >&2
+        exit 1
+    fi
+    grep -q 'found 1 error' "$log" || { tail -40 "$log"; exit 1; }
+}
+mkdir -p .work
+reject .work/false-contract.log
+grep -q 'goal returns, line .*result ≡ 1' .work/false-contract.log
+echo 'rejected invalid /33 membership'
+sed -i 's/result ≡ 1/result ≡ 0/' "$fixture/src/main.rt"
+ci/bazel "//$fixture:reject" >.work/positive.log 2>&1
+bazel-bin/"$fixture"/reject
+cat >>"$fixture/proofs/Lib.antt" <<'PROOF'
+from Rattle.rattler_ip.specs.Network use same
+from std.Path use refl, ◌≡◌
+from std.Bool use true
+pub false_boundary : same 128 65 0 (2 ^ 63) ≡ true
+false_boundary = refl
+PROOF
+sed -i '1i from Prim.Native.Nat use ◌^◌' "$fixture/proofs/Lib.antt"
+reject .work/false-boundary.log
+grep -q 'false_boundary' .work/false-boundary.log
+grep -q 'Path Bool false true' .work/false-boundary.log
+echo 'rejected false IPv6 /65 boundary'

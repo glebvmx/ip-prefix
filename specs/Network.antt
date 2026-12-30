@@ -1,0 +1,48 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌-◌, ◌/◌, ◌*◌, ◌^◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, ◌&&◌, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+
+abbrev pub Addr : Type 0
+Addr = ℕ ⊎ ℕ
+
+pub record Prefix : Type 0 where
+  pub addr : Addr
+  pub bits : ℕ
+
+abbrev pub width : Addr → ℕ
+width (inl _) = 32
+width (inr _) = 128
+
+abbrev pub number : Addr → ℕ
+number (inl a) = a
+number (inr a) = a
+
+abbrev pub block : ℕ → ℕ → ℕ → ℕ
+block w k n = n / 2 ^ (w - k)
+
+abbrev pub same : ℕ → ℕ → ℕ → ℕ → Bool
+same w k x y = eqb (block w k x) (block w k y)
+
+abbrev pub member : Prefix → Addr → Bool
+member p x = eqb (width p.addr) (width x) && same (width p.addr) p.bits (number p.addr) (number x)
+
+abbrev pub subnet : Prefix → Prefix → Bool
+subnet p q = leb q.bits p.bits && member q p.addr
+
+abbrev pub overlap : Prefix → Prefix → Bool
+overlap p q = subnet p q || subnet q p
+
+abbrev pub base : ℕ → ℕ → ℕ → ℕ
+base w k x = block w k x * 2 ^ (w - k)
+
+abbrev pub masked_addr : Addr → ℕ → Addr
+masked_addr (inl x) k = inl (base 32 k x)
+masked_addr (inr x) k = inr (base 128 k x)
+
+abbrev pub masked : Prefix → Prefix
+masked p = record { addr = masked_addr p.addr p.bits; bits = p.bits }
+
+abbrev pub parent : Prefix → Prefix
+parent p = record { addr = p.addr; bits = p.bits - 1 }

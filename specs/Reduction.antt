@@ -1,0 +1,127 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ◌<◌, ◌≤◌
+from Rattle.rattler_ip.specs.Network use Addr, Prefix, masked, member, parent, subnet, width
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, Bool-set, cond, false, or_assoc, or_comm, true, ◌&&◌, ◌||◌
+from std.List use List, Perm, [], append-nil, foldr, map, perm_middle, reverse, reverse_perm, ◌++◌, ◌∷◌
+use std.List.Perm
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub in_union : Addr → List Prefix → Bool
+in_union x = foldr (λ p v. member p x || v) false
+
+-- Each local edit accepts an arbitrary suffix. Keeping one head at a time
+-- lifts it under any prefix of the list. Sorting supplies a permutation.
+pub data Reduces : List Prefix → List Prefix → Type 0 where
+  unchanged : (ps : List Prefix) → Reduces ps ps
+  sequence : {a b c : List Prefix} → Reduces a b → Reduces b c → Reduces a c
+  keep : (p : Prefix) {a b : List Prefix} → Reduces a b → Reduces (p ∷ a) (p ∷ b)
+  permute : {a b : List Prefix} → Perm a b → Reduces a b
+  normalize : (p : Prefix) (ps : List Prefix) → Reduces (p ∷ ps) (masked p ∷ ps)
+  discard : (p q : Prefix) (ps : List Prefix)
+      → subnet p q ≡ true
+      → Reduces (p ∷ q ∷ ps) (q ∷ ps)
+  combine : (p q : Prefix) (ps : List Prefix)
+      → p.bits ≡ q.bits → 0 < p.bits → p.bits ≤ width p.addr
+      → subnet p q ≡ false → member (parent p) q.addr ≡ true
+      → Reduces (p ∷ q ∷ ps) (masked (parent p) ∷ ps)
+
+absorbed : (a b : Bool) → (a ≡ true → b ≡ true) → (a || b) ≡ b
+absorbed false _ _ = refl
+absorbed true _ hit = sym (hit refl)
+
+commute : (x : Addr) (p q : Prefix) (v : Bool)
+    → (member p x || (member q x || v)) ≡ (member q x || (member p x || v))
+commute x p q v =
+    sym (or_assoc (member p x) (member q x) v)
+    ∙ ap (λ b. b || v) (or_comm (member p x) (member q x))
+    ∙ or_assoc (member q x) (member p x) v
+
+mod _ (mask_member : (p : Prefix) (x : Addr) → member (masked p) x ≡ member p x)
+      (covered : (p q : Prefix) (x : Addr)
+        → subnet p q ≡ true → member p x ≡ true → member q x ≡ true)
+      (siblings : (p q : Prefix) (x : Addr)
+        → p.bits ≡ q.bits → 0 < p.bits → p.bits ≤ width p.addr
+        → subnet p q ≡ false → member (parent p) q.addr ≡ true
+        → member (parent p) x ≡ (member p x || member q x)) where
+  pub preserves : (x : Addr) {a b : List Prefix} → Reduces a b → in_union x a ≡ in_union x b
+  preserves x (unchanged _) = refl
+  preserves x (sequence first second) = preserves x first ∙ preserves x second
+  preserves x (keep p rest) = ap (λ v. member p x || v) (preserves x rest)
+  preserves x (permute order) =
+      Perm.foldr-eq Bool-set (λ p v. member p x || v) (commute x) order false
+  preserves x (normalize p ps) =
+      ap (λ v. v || in_union x ps) (sym (mask_member p x))
+  preserves x (discard p q ps sub) =
+      sym (or_assoc (member p x) (member q x) (in_union x ps))
+      ∙ ap (λ v. v || in_union x ps) (absorbed (member p x) (member q x) (covered p q x sub))
+  preserves x (combine p q ps equal positive fits distinct near) =
+      sym (or_assoc (member p x) (member q x) (in_union x ps))
+      ∙ ap (λ v. v || in_union x ps)
+          (sym (mask_member (parent p) x ∙ siblings p q x equal positive fits distinct near))
+
+-- The head is the top of the stack. A merge pops it and retries with its
+-- parent, so each recursive call has a strictly shorter stack.
+abbrev pub can_merge : Prefix → Prefix → Bool
+can_merge p q =
+    eqb p.bits q.bits && ltb 0 p.bits && leb p.bits (width p.addr) && member (parent p) q.addr
+
+abbrev pub push : Prefix → List Prefix → List Prefix
+push p [] = [ p ]
+push p (q ∷ rest) =
+    cond (subnet p q) (q ∷ rest)
+      (cond (can_merge p q) (push (masked (parent p)) rest) (p ∷ q ∷ rest))
+
+abbrev pub consume : List Prefix → List Prefix → List Prefix
+consume stack [] = stack
+consume stack (p ∷ rest) = consume (push p stack) rest
+
+abbrev pub compact : List Prefix → List Prefix
+compact sorted = reverse (consume [] sorted)
+
+decided : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+decided true = inl refl
+decided false = inr refl
+
+pub pushed : (p : Prefix) (stack : List Prefix) → Reduces (p ∷ stack) (push p stack)
+pushed p [] = unchanged [ p ]
+pushed p (q ∷ rest) = elim (decided (subnet p q)) [
+    inl sub ↦ rw sub (discard p q rest sub)
+  | inr distinct ↦ rw distinct (elim (decided (can_merge p q)) [
+      inl pair ↦ rw pair (sequence
+          (combine p q rest (grind only pair) (grind only pair) (grind only pair) distinct (grind only pair))
+          (pushed (masked (parent p)) rest))
+    | inr separate ↦ rw separate (unchanged (p ∷ q ∷ rest))
+    ])
+  ]
+
+-- A reduction of the stack never needs to inspect the unread suffix.
+pub suffix : (tail : List Prefix) {a b : List Prefix}
+    → Reduces a b → Reduces (a ++ tail) (b ++ tail)
+suffix tail (unchanged ps) = unchanged (ps ++ tail)
+suffix tail (sequence first second) = sequence (suffix tail first) (suffix tail second)
+suffix tail (keep p rest) = keep p (suffix tail rest)
+suffix tail (permute order) = permute (Perm.append_right tail order)
+suffix tail (normalize p ps) = normalize p (ps ++ tail)
+suffix tail (discard p q ps sub) = discard p q (ps ++ tail) sub
+suffix tail (combine p q ps equal pos fits distinct near) =
+    combine p q (ps ++ tail) equal pos fits distinct near
+
+pub consumed : (stack rest : List Prefix) → Reduces (stack ++ rest) (consume stack rest)
+consumed stack [] = rw (append-nil stack) (unchanged stack)
+consumed stack (p ∷ rest) = sequence (permute (perm_middle {a = p} stack rest))
+    (sequence (suffix rest (pushed p stack)) (consumed (push p stack) rest))
+
+normalized : (ps : List Prefix) → Reduces ps (map masked ps)
+normalized [] = unchanged []
+normalized (p ∷ rest) = sequence (normalize p rest) (keep (masked p) (normalized rest))
+
+-- Any permutation of the normalized inputs preserves coverage, even if the
+-- order does not bring every pair of siblings together.
+pub aggregated : (original sorted : List Prefix)
+    → Perm (map masked original) sorted → Reduces original (compact sorted)
+aggregated original sorted order =
+    let prepared = sequence (normalized original) (permute order) in
+    let restored = permute (Perm.symm (reverse_perm (consume [] sorted))) in
+    sequence prepared (sequence (consumed [] sorted) restored)

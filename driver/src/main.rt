@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Framed stdin/stdout adapter for differential tests. No network access.
+
+#![dialect(Rust)]
+
+use rattler_ip::{
+    IpAddr, Prefix, aggregate, format_addr, format_prefix, from_octets, lpm,
+    parse_addr, parse_prefix,
+};
+use std::io::{self, Read, Write};
+use std::str;
+
+// A million IPv6 prefixes occupy 18,000,000 bytes on the wire.
+const MAX_FRAME: usize = 32 * 1024 * 1024;
+
+fn read_addr(input: &[u8]) -> Option<(IpAddr, &[u8])> {
+    let (&tag, rest) = input.split_first()?;
+    let size = match tag {
+        4 => 4,
+        6 => 16,
+        _ => return None,
+    };
+    let (octets, rest) = rest.split_at_checked(size)?;
+    Some((from_octets(octets)?, rest))
+}
+
+fn read_prefix(input: &[u8]) -> Option<(Prefix, &[u8])> {
+    let (addr, rest) = read_addr(input)?;
+    let (&bits, rest) = rest.split_first()?;
+    Some((Prefix::new(addr, bits)?, rest))
+}
+
+fn read_table(mut input: &[u8]) -> Option<Vec<Prefix>> {
+    let mut table = Vec::new();
+    while !input.is_empty() {
+        let (prefix, rest) = read_prefix(input)?;
+        table.push(prefix);
+        input = rest;
+    }
+    Some(table)
+}
+
+fn put_addr(out: &mut Vec<u8>, addr: IpAddr) {
+    match addr {
+        IpAddr::V4(ip) => {
+            out.push(4);
+            out.extend_from_slice(&ip.octets());
+        }
+        IpAddr::V6(ip) => {
+            out.push(6);
+            out.extend_from_slice(&ip.octets());
+        }
+    }
+}
+
+fn put_prefix(out: &mut Vec<u8>, prefix: Prefix) {
+    put_addr(out, prefix.addr());
+    out.push(prefix.bits());
+}
+
+fn dispatch(op: u8, input: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    match op {
+        1 => put_addr(&mut out, parse_addr(str::from_utf8(input).ok()?)?),
+        2 => {
+            let (addr, rest) = read_addr(input)?;
+            if !rest.is_empty() { return None; }
+            return Some(format_addr(addr).into_bytes());
+        }
+        3 => put_prefix(&mut out, parse_prefix(str::from_utf8(input).ok()?)?),
+        4 => {
+            let (prefix, rest) = read_prefix(input)?;
+            if !rest.is_empty() { return None; }
+            return Some(format_prefix(prefix).into_bytes());
+        }
+        5 => {
+            let (prefix, rest) = read_prefix(input)?;
+            if !rest.is_empty() { return None; }
+            put_prefix(&mut out, prefix.masked());
+            put_addr(&mut out, prefix.last());
+            put_addr(&mut out, prefix.mask());
+        }
+        6 => {
+            let (prefix, rest) = read_prefix(input)?;
+            let (addr, rest) = read_addr(rest)?;
+            if !rest.is_empty() { return None; }
+            out.push(prefix.contains(addr) as u8);
+        }
+        7 => {
+            let (a, rest) = read_prefix(input)?;
+            let (b, rest) = read_prefix(rest)?;
+            if !rest.is_empty() { return None; }
+            out.push(a.overlaps(b) as u8);
+            out.push(a.subnet_of(b) as u8);
+            out.push(a.supernet_of(b) as u8);
+            if let Some(common) = a.intersection(b) {
+                put_prefix(&mut out, common);
+            }
+        }
+        8 => {
+            let mut table = read_table(input)?;
+            let count = aggregate(&mut table);
+            for &prefix in table.get(..count)? {
+                put_prefix(&mut out, prefix);
+            }
+        }
+        9 => {
+            let (addr, rest) = read_addr(input)?;
+            let table = read_table(rest)?;
+            let index = match lpm(&table, addr) {
+                Some((i, _)) => u32::try_from(i).ok()?,
+                None => u32::MAX,
+            };
+            out.extend_from_slice(&index.to_be_bytes());
+        }
+        10 => put_addr(&mut out, from_octets(input)?),
+        _ => return None,
+    }
+    Some(out)
+}
+
+fn serve() -> io::Result<u8> {
+    let mut reader = io::stdin().lock();
+    let mut writer = io::stdout().lock();
+    loop {
+        let mut op = [0u8];
+        if reader.read(&mut op)? == 0 { return Ok(0); }
+        let mut size = [0u8; 4];
+        reader.read_exact(&mut size)?;
+        let len = u32::from_be_bytes(size) as usize;
+        if len > MAX_FRAME {
+            // The next frame cannot be located without draining an oversized payload.
+            writer.write_all(&[1, 0, 0, 0, 0])?;
+            writer.flush()?;
+            return Ok(2);
+        }
+        let mut input = vec![0u8; len];
+        reader.read_exact(&mut input)?;
+        match dispatch(op[0], &input) {
+            None => writer.write_all(&[1, 0, 0, 0, 0])?,
+            Some(bytes) => {
+                let Ok(n) = u32::try_from(bytes.len()) else { return Ok(2); };
+                writer.write_all(&[0])?;
+                writer.write_all(&n.to_be_bytes())?;
+                writer.write_all(&bytes)?;
+            }
+        }
+        writer.flush()?;
+    }
+}
+
+fn main() -> u8 {
+    serve().unwrap_or(1)
+}

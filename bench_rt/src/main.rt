@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: Apache-2.0
+#![dialect(Rust)]
+
+use rattler_ip::{IpAddr, Prefix, aggregate, format_addr, from_octets, lpm, parse_addr};
+use std::{env, fs, mem, time::Instant};
+
+
+fn low(ip: IpAddr) -> u64 {
+    match ip {
+        IpAddr::V4(a) => a.to_bits() as u64,
+        IpAddr::V6(a) => a.to_bits() as u64,
+    }
+}
+
+fn hash_prefix(mut state: u64, p: Prefix) -> u64 {
+    if let IpAddr::V6(a) = p.addr() {
+        state = state.wrapping_mul(65599) ^ ((a.to_bits() >> 64) as u64);
+    }
+    state = state.wrapping_mul(65599) ^ low(p.addr());
+    state.wrapping_mul(65599) ^ p.bits() as u64
+}
+
+#[inline(never)]
+fn run_batch(op: &str, table: &mut [Prefix], queries: &[Prefix], text: &[String], wire: &[u8], width: usize) -> u64 {
+    let mut sum = 0u64;
+    match op {
+        "parse" => {
+            for s in text {
+                sum = sum.wrapping_add(low(parse_addr(s).unwrap()));
+            }
+        }
+        "format" => {
+            for p in table.iter() {
+                let s = format_addr(p.addr());
+                sum += s.len() as u64;
+            }
+        }
+        "binary" => {
+            for row in wire.chunks_exact(width + 1) {
+                sum = sum.wrapping_add(low(from_octets(&row[..width]).unwrap()));
+            }
+        }
+        "mask" => {
+            for p in table.iter() {
+                sum = sum.wrapping_add(low(p.masked().addr()));
+            }
+        }
+        "contains" => {
+            for pair in table.chunks_exact(2) {
+                sum += pair[0].contains(pair[1].addr()) as u64;
+            }
+        }
+        "overlaps" => {
+            for pair in table.chunks_exact(2) {
+                sum += pair[0].overlaps(pair[1]) as u64;
+            }
+        }
+        "intersection" => {
+            for pair in table.chunks_exact(2) {
+                if let Some(found) = pair[0].intersection(pair[1]) {
+                    sum = sum.wrapping_add(low(found.addr()) ^ found.bits() as u64);
+                }
+            }
+        }
+        "aggregate" => return aggregate(table) as u64,
+        "lpm" => {
+            for q in queries {
+                let index = match lpm(table, q.addr()) {
+                    Some((i, _)) => i + 1,
+                    None => 0,
+                };
+                sum = sum.wrapping_mul(65599) ^ index as u64;
+            }
+        }
+        _ => panic!("bad operation"),
+    }
+    sum
+}
+
+// Check the allocator probe on a known positive case in every trace.
+#[inline(never)]
+fn allocation_probe() -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(4096);
+    bytes.push(42);
+    bytes
+}
+
+fn main() {
+    assert!(allocation_probe()[0] == 42);
+    let mut args = env::args().skip(1);
+    let op = args.next().unwrap();
+    let width = args.next().unwrap().parse::<usize>().unwrap();
+    let n = args.next().unwrap().parse::<usize>().unwrap();
+    let wire = fs::read(args.next().unwrap()).unwrap();
+    assert!(width == 4 || width == 16);
+    assert!(wire.len() % (width + 1) == 0 && n > 0);
+    let mut input = Vec::with_capacity(wire.len() / (width + 1));
+    for row in wire.chunks_exact(width + 1) {
+        input.push(Prefix::new(from_octets(&row[..width]).unwrap(), row[width]).unwrap());
+    }
+    let (table, queries) = input.split_at_mut(n);
+    let mut text = Vec::new();
+    if op == "parse" {
+        for p in table.iter() {
+            text.push(format_addr(p.addr()));
+        }
+    }
+
+    let start = Instant::now();
+    let result = run_batch(&op, table, queries, &text, &wire, width);
+    let nanos = start.elapsed().as_nanos();
+    let mut fingerprint = result;
+    if op == "aggregate" {
+        for p in &table[..result as usize] {
+            fingerprint = hash_prefix(fingerprint, *p);
+        }
+    }
+    let stride = mem::size_of::<Prefix>();
+    println!("{nanos} {stride} {fingerprint}");
+}

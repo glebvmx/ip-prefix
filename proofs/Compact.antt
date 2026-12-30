@@ -1,0 +1,46 @@
+-- SPDX-License-Identifier: Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod Compact ⦃this_target : ThisTarget⦄ where
+use Rattle.rattler_ip.crate.needs as goals
+from Rattle.rattler_ip.specs use coverage
+from Rattle.rattler_ip.specs.Stack use top, write, keep_tail, popped, finish
+from std.Logic use inl, inr
+from native.List use drop_of_length-le
+from Prim.Native.Nat use ◌+◌
+
+pub insert-returns-then-subnet_of-clause-output {𝓁} : goals.insert-returns-then-subnet_of-clause-output-goal {𝓁}
+insert-returns-then-subnet_of-clause-output h =
+  grind_qf (top h.args.table.old h.args.size h.element-table.value grind_qf h.element-table.is)
+
+pub insert-returns-then-contains-clause-output {𝓁} : goals.insert-returns-then-contains-clause-output-goal {𝓁}
+insert-returns-then-contains-clause-output h =
+  grind_qf (top h.args.table.old h.args.size h.element-table.value grind_qf h.element-table.is)
+
+pub insert-returns-clause-output {𝓁} : goals.insert-returns-clause-output-goal {𝓁}
+insert-returns-clause-output h =
+  let out = write h.args.table.old h.args.size h.args.p h.requires in
+  elim h.if-size-ne0.branch [
+    inl nonempty ↦ grind_qf (out, top h.args.table.old h.args.size nonempty.element-table.value grind_qf nonempty.element-table.is)
+  | inr empty ↦ grind_qf out
+  ]
+
+pub insert-returns-clause-tail {𝓁} : goals.insert-returns-clause-tail-goal {𝓁}
+insert-returns-clause-tail h = rw h.end-table (keep_tail h.args.table.old h.args.size h.args.p h.requires)
+
+pub aggregate-returns-clause-cover {𝓁} : goals.aggregate-returns-clause-cover-goal {𝓁}
+aggregate-returns-clause-cover h x =
+  rw (h.end-table, h.compact.ensures.exact)
+    (coverage x h.args.table.old h.borrow-sort_unstable_by_key.new h.sort_unstable_by_key.ensures.permutes)
+
+pub compact-loop-read-preserved {𝓁} : goals.compact-loop-read-preserved-goal {𝓁}
+compact-loop-read-preserved h =
+  let s = h.loop-read in
+  let head = popped s.table s.read h.element-table.value h.element-table.is in
+  let rest = h.insert-used.ensures.tail (s.read + 1) grind_qf in
+  (grind_qf, grind_qf, grind_qf (head, rest))
+
+pub compact-returns-clause-exact {𝓁} : goals.compact-returns-clause-exact-goal {𝓁}
+compact-returns-clause-exact h =
+  let s = h.loop-read in
+  let done = drop_of_length-le s.table {i = s.read} grind_qf in
+  grind_qf (done, finish s.table s.used)

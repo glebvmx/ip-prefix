@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Family-preserving IP operations. Host bits are retained until masked().
+#![dialect(Rattle)]
+#![never_panics]
+
+pub use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use core::marker::Model;
+
+pub fn parse_addr(text: &str) -> Option<IpAddr>
+    ensures { (a : specs.Addr) → result ≡ Some a ↔ specs.net.IsIp text.now a }
+{
+    text.parse::<IpAddr>().ok()
+}
+
+pub fn format_addr(addr: IpAddr) -> String
+    ensures { result ≡ specs.net.ip_text addr }
+{
+    addr.to_string()
+}
+
+/// Parse exactly four or sixteen network-order octets. IPv6 stays IPv6.
+#[total]
+pub fn from_octets(bytes: &[u8]) -> Option<IpAddr>
+    ensures v4 { length bytes.now ≡ 4 → result ≡ Some (inl (specs.net.of_octets bytes.now)) }
+    ensures v6 { length bytes.now ≡ 16 → result ≡ Some (inr (specs.net.of_octets bytes.now)) }
+    ensures sizes { length bytes.now ≢ 4 → length bytes.now ≢ 16 → result ≡ None }
+{
+    match bytes {
+        &[a, b, c, d] => Some(IpAddr::V4(Ipv4Addr::new(a, b, c, d))),
+        &[a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p] =>
+            Some(IpAddr::V6(Ipv6Addr::from_octets([a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p]))),
+        _ => None,
+    }
+}
+
+/// The only conversion here that changes a mapped address's family.
+#[total]
+pub fn unmap(addr: IpAddr) -> IpAddr {
+    addr.to_canonical()
+}
+
+#[total]
+fn width(addr: IpAddr) -> u8
+    ensures { result ≡ specs.width addr }
+{
+    match addr { IpAddr::V4(_) => 32, IpAddr::V6(_) => 128 }
+}
+
+#[total]
+fn number(addr: IpAddr) -> u128
+    ensures { result ≡ specs.number addr }
+{
+    match addr { IpAddr::V4(a) => a.to_bits() as u128, IpAddr::V6(a) => a.to_bits() }
+}
+
+/// A host address and a validated prefix length. The fields are private so
+/// that the bit count can never exceed the width of the address family.
+#[derive(Clone, Copy)]
+pub struct Prefix {
+    addr: IpAddr,
+    bits: u8,
+    ghost fits: { bits ≤ specs.width addr },
+}
+
+impl Model for Prefix {
+    ghost Value = { specs.Prefix };
+    ghost Prefix = { λ addr bits. record { addr = addr; bits = bits } };
+}
+
+impl Prefix {
+    #[total]
+    pub fn new(addr: IpAddr, bits: u8) -> Option<Prefix>
+        ensures { result ≡ specs.make addr bits }
+    {
+        if bits > width(addr) { None } else { Some(Prefix { addr, bits }) }
+    }
+
+    #[total]
+    pub fn addr(self) -> IpAddr
+        ensures { result ≡ self.addr }
+    { self.addr }
+
+    #[total]
+    pub fn bits(self) -> u8
+        ensures { result ≡ self.bits }
+    { self.bits }
+
+    #[total]
+    fn free(self) -> u8
+        ensures { result ≡ specs.width self.addr - self.bits }
+    { width(self.addr) - self.bits }
+
+    #[total]
+    pub fn masked(self) -> Prefix
+        ensures { result ≡ specs.masked self }
+    {
+        let n = self.free();
+        let addr = match self.addr {
+            IpAddr::V4(a) => { let x = a.to_bits(); IpAddr::V4(Ipv4Addr::from_bits(if n == 32 { 0 } else { x >> n << n })) },
+            IpAddr::V6(a) => { let x = a.to_bits(); IpAddr::V6(Ipv6Addr::from_bits(if n == 128 { 0 } else { x >> n << n })) },
+        };
+        Prefix { addr, bits: self.bits }
+    }
+
+    #[total]
+    pub fn first(self) -> IpAddr
+        ensures { result ≡ (specs.masked self).addr }
+    { self.masked().addr }
+
+    #[total]
+    pub fn mask(self) -> IpAddr {
+        let n = self.free();
+        match self.addr {
+            IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::from_bits(if n == 32 { 0 } else { u32::MAX << n })),
+            IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::from_bits(if n == 128 { 0 } else { u128::MAX << n })),
+        }
+    }
+
+    #[total]
+    pub fn last(self) -> IpAddr {
+        let n = self.free();
+        match self.addr {
+            IpAddr::V4(a) => IpAddr::V4(Ipv4Addr::from_bits(if n == 32 { u32::MAX } else { a.to_bits() | !(u32::MAX << n) })),
+            IpAddr::V6(a) => IpAddr::V6(Ipv6Addr::from_bits(if n == 128 { u128::MAX } else { a.to_bits() | !(u128::MAX << n) })),
+        }
+    }
+
+    #[total]
+    pub fn contains(self, addr: IpAddr) -> bool
+        ensures { result ≡ specs.member self addr }
+    {
+        if width(self.addr) != width(addr) { return false; }
+        let n = self.free();
+        let (x, y) = (number(self.addr), number(addr));
+        n == 128 || (x >> n) == (y >> n)
+    }
+
+    #[total]
+    pub fn subnet_of(self, other: Prefix) -> bool
+        ensures { result ≡ specs.subnet self other }
+    { self.bits >= other.bits && other.contains(self.addr) }
+
+    #[total]
+    pub fn supernet_of(self, other: Prefix) -> bool
+        ensures { result ≡ specs.subnet other self }
+    { other.subnet_of(self) }
+
+    #[total]
+    pub fn overlaps(self, other: Prefix) -> bool
+        ensures { result ≡ specs.overlap self other }
+    { self.subnet_of(other) || other.subnet_of(self) }
+
+    #[total]
+    pub fn intersection(self, other: Prefix) -> Option<Prefix>
+        ensures { result ≡ specs.intersection self other }
+    {
+        if self.subnet_of(other) { return Some(self.masked()); }
+        if other.subnet_of(self) { return Some(other.masked()); }
+        None
+    }
+}
+
+pub fn parse_prefix(text: &str) -> Option<Prefix> {
+    let (host, suffix) = text.split_once('/')?;
+    if suffix.starts_with('+') || (suffix.len() > 1 && suffix.starts_with('0')) { return None; }
+    Prefix::new(parse_addr(host)?, suffix.parse::<u8>().ok()?)
+}
+
+pub fn format_prefix(prefix: Prefix) -> String {
+    format!("{}/{}", prefix.addr, prefix.bits)
+}
+
+/// Compatibility with IPv4 ACLs using unsigned network-order numbers.
+#[total]
+pub fn cidr_contains(address: u32, network: u32, bits: u8) -> bool
+    ensures { result ≡ specs.cidr_contains address network bits }
+{
+    let Some(p) = Prefix::new(IpAddr::V4(Ipv4Addr::from_bits(network)), bits) else { return false; };
+    p.contains(IpAddr::V4(Ipv4Addr::from_bits(address)))
+}
+
+/// Return the first index among equal-length best matches, preserving the
+/// original entry so the caller can retrieve its associated route attributes.
+#[total]
+pub fn lpm(table: &[Prefix], addr: IpAddr) -> Option<(usize, Prefix)>
+    ensures { result ≡ specs.scan addr 0 None table.now }
+{
+    let mut best: Option<(usize, Prefix)> = None;
+    let mut index = 0usize;
+    for item in table {
+        let better = match best { None => true, Some((_, old)) => item.bits > old.bits };
+        if item.contains(addr) && better {
+            best = Some((index, *item));
+        }
+        index += 1;
+    }
+    best
+}
+
+// The consumed part of the slice is also the output stack. A merge pops
+// one item and retries with a strictly shorter prefix (at most 128 pops).
+#[total]
+fn insert(table: &mut [Prefix], size: usize, p: Prefix) -> usize
+    requires { size < length table.old }
+    ensures room { result ≤ size + 1 }
+    ensures output { specs.stack result table.new ≡ specs.push p (specs.stack size table.old) }
+    ensures tail { (j : ℕ) → size < j → drop j table.new ≡ drop j table.old }
+{
+    if size != 0 {
+        let top = table[size - 1];
+        if p.subnet_of(top) { return size; }
+        if p.bits == top.bits && p.bits > 0 {
+            let parent = Prefix { addr: p.addr, bits: p.bits - 1 };
+            if parent.contains(top.addr) {
+                return insert(table, size - 1, parent.masked());
+            }
+        }
+    }
+    table[size] = p;
+    size + 1
+}
+
+#[total]
+fn compact(table: &mut [Prefix]) -> usize
+    ensures bound { result ≤ length table.old }
+    ensures exact { take result table.new ≡ specs.compact (specs.normalize_all table.old) }
+{
+    let mut used = 0usize;
+    let mut read = 0usize;
+    while read < table.len() {
+        let p = table[read].masked();
+        used = insert(table, used, p);
+        read += 1;
+    }
+    used
+}
+
+/// Replace the input with its exact CIDR cover. Only the first returned
+/// number of entries are live. Do not apply this to labelled routes.
+#[total]
+pub fn aggregate(table: &mut [Prefix]) -> usize
+    ensures bound { result ≤ length table.old }
+    ensures cover { (x : specs.Addr) → specs.in_union x table.old ≡ specs.in_union x (take result table.new) }
+{
+    table.sort_unstable_by_key(|p| (width(p.addr), number(p.first()), p.bits));
+    compact(table)
+}

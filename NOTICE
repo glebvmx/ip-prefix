@@ -1,0 +1,6 @@
+rattler-ip
+Copyright 2026 glebvmx
+
+This library depends on Rattler, a fork of Rattle by Anthropic PBC.
+Rattle and its standard library have their own licenses and notices.
+The source distribution does not bundle the compiler or standard library.

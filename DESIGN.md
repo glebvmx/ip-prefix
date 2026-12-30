@@ -1,0 +1,74 @@
+# Design
+
+## Representation and ownership
+
+[`std::net`](https://github.com/glebvmx/rattler/tree/625e6aad8840fc38b11b022cb30f152ca87b94c8/rattle/library/std/src/net)
+provides `Ipv4Addr`, `Ipv6Addr`, `IpAddr`, standard text conversion and
+network-order octets. The public library reexports the same types. There
+is one implementation of each operation for the driver, examples and
+benchmarks. Go is used independently for evaluation.
+
+`Prefix::new(addr, bits)` validates an unsigned eight-bit prefix length against the
+family width and returns an option. The stored address retains host bits.
+A ghost field records the width invariant without occupying space in a
+compiled row. All scalar arguments are immutable values. No operation
+reads the network, a clock, process-global routing state or randomness.
+
+## Address and prefix operations
+
+For width W, bit count k and address n, define d = 2^(W − k).
+The block number is floor(n / d). The network spans the inclusive
+interval from block × d through (block + 1) × d − 1. The upper bound is
+mathematical. The implementation avoids forming an out-of-range exclusive
+end in a fixed-width register. It fills host bits by OR with an inverted
+mask. Full-width shift cases take a separate branch. The mask discards
+high bits by a defined fixed-width shift.
+
+Membership compares family and block number. Prefix A is a subnet of B
+if its bit count is at least B's and B contains A's address. This
+includes equality. Two intersecting CIDRs have a containment direction,
+so intersection returns the more specific masked prefix. A different
+family gives false for all relations and no intersection.
+
+`format_addr` and `format_prefix` return owned strings. Parsing and
+formatting a prefix preserve host bits. For network keys, compare
+`p.masked().addr()` and `p.bits()` using the original family.
+`unmap` is explicit. For example, an IPv4 default route does not match
+`::ffff:192.0.2.1`. Masking a mapped address at a length below 96 can
+remove its mapped marker, while preserving its IPv6 family.
+
+## In-place aggregation
+
+1. Sort the caller's mutable slice by width, network address and bit
+   count. A containing network precedes its children. Ties normalize
+   to the same value.
+2. Read each item before overwriting its slot. Mask it and compare
+   against the last live entry. Discard covered items.
+3. Two distinct equal-length entries in the same parent cover that
+   parent. Pop one and retry with the masked parent. Each retry removes
+   a stack item and one prefix bit. Otherwise append the item.
+4. Return the number of live entries. The remaining suffix has no
+   defined output meaning.
+
+Sorting costs O(n log n) comparisons. The scan takes amortized O(n)
+work. Its stack is inside the slice, with at most 128 nested merges.
+The union proof works for every permutation of the original rows.
+Ordering, minimality and reproducible output are checked against an
+independent Go algorithm using merged intervals and a greedy aligned
+cover. The algorithm cannot preserve arbitrary metadata, ACL precedence
+or differing next hops. Partition by policy before aggregating.
+
+## Reference search
+
+`lpm(table, addr)` performs a single O(n) traversal with constant auxiliary
+state. It returns the original entry and index to preserve the association
+with route attributes. It updates on a strictly longer match. Duplicate
+best matches keep the earliest index. No match returns `None`. The
+[specification](specs/Search.antt) provides the target for a future trie.
+
+## Evaluation
+
+The [test driver](driver/README.md) is a separate checked executable.
+Go sends framed data to a resident child for differential checks. The
+[benchmark runner](benchmarks/README.md) performs native batches with no
+IPC in the measured interval. Neither driver belongs to the library API.

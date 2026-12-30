@@ -1,0 +1,61 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌<◌
+from Rattle.rattler_ip.specs.Network use Prefix
+from native.List use
+    drop, drop-eq-get_or-cons, drop-set_of_lt, get_elem?, get_or, get_or-set_same, length,
+    length-set, set, take, take-set_of_le, take-suc
+from std.List use List, [], reverse, reverse-append, reverse-reverse, ◌∷◌
+from std.Option use some, some-injective
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- Only the first k cells are live. The last of these cells is the top.
+abbrev pub stack : ℕ → List Prefix → List Prefix
+stack k xs = reverse (take k xs)
+
+pub stack_zero : (xs : List Prefix) → stack 0 xs ≡ []
+stack_zero _ = refl
+
+found : (xs : List Prefix) (k : ℕ) (p : Prefix)
+    → get_elem? xs k ≡ some p → (k < length xs) × (get_or xs k p ≡ p)
+found [] _ _ hit = absurd (grind only hit)
+found (q ∷ _) zero p hit = (omega, some-injective q p hit)
+found (_ ∷ xs) (suc k) p hit =
+    let tail = found xs k p hit in (omega only tail.0, tail.1)
+
+one_more : (xs : List Prefix) (k : ℕ) (p : Prefix)
+    → k < length xs → get_or xs k p ≡ p → stack (suc k) xs ≡ p ∷ stack k xs
+one_more xs k p bound hit =
+    ap reverse (take-suc xs k p bound)
+    ∙ reverse-append (take k xs) [ get_or xs k p ]
+    ∙ ap (λ q. q ∷ stack k xs) hit
+
+pub top : (xs : List Prefix) (k : ℕ) (q : Prefix)
+    → 0 < k → get_elem? xs (k - 1) ≡ some q → stack k xs ≡ q ∷ stack (k - 1) xs
+top xs k q positive hit =
+    let read = found xs (k - 1) q hit in
+    let count : k ≡ suc (k - 1) = omega only positive in
+    ap (λ n. stack n xs) count ∙ one_more xs (k - 1) q read.0 read.1
+
+pub write : (xs : List Prefix) (k : ℕ) (p : Prefix)
+    → k < length xs → stack (k + 1) (set xs k p) ≡ p ∷ stack k xs
+write xs k p bound =
+    let count : k + 1 ≡ suc k = omega in
+    ap (λ n. stack n (set xs k p)) count
+    ∙ one_more (set xs k p) k p (rw (length-set xs k p) bound) (get_or-set_same xs k p p bound)
+    ∙ ap (λ ys. p ∷ reverse ys) (take-set_of_le k xs k p omega)
+
+pub keep_tail : (xs : List Prefix) (k : ℕ) (p : Prefix)
+    → k < length xs → (j : ℕ) → k < j → drop j (set xs k p) ≡ drop j xs
+keep_tail xs k p _ j beyond = drop-set_of_lt j xs k p beyond
+
+pub popped : (xs : List Prefix) (k : ℕ) (p : Prefix)
+    → get_elem? xs k ≡ some p → drop k xs ≡ p ∷ drop (k + 1) xs
+popped xs k p hit =
+    let read = found xs k p hit in
+    let count : suc k ≡ k + 1 = omega in
+    drop-eq-get_or-cons xs k p read.0
+    ∙ ap (λ q. q ∷ drop (suc k) xs) read.1
+    ∙ ap (λ n. p ∷ drop n xs) count
+
+pub finish : (xs : List Prefix) (k : ℕ) → reverse (stack k xs) ≡ take k xs
+finish xs k = reverse-reverse (take k xs)
