@@ -180,6 +180,10 @@ pub fn extension(kind: u8, data: &[u8]) -> Result<Option<Extension<'_>>, Error>
     ensures extent { (e : _) → result ≡ Ok (Some e) → specs.Extent kind data.now (length e.bytes.now) }
     ensures terminal { result ≡ Ok None ↔ specs.Terminal kind }
     ensures accepts { (e : _) → result ≡ Err e → kind ≡ 44 → length data.now < 8 }
+    ensures link { (e : _) → result ≡ Ok (Some e) → specs.Link kind data.now e.next e.bytes.now e.rest.now }
+    ensures accepts_link {
+        (e : _) → result ≡ Err e → (next : ℕ) (hdr rest : specs.Octets) →
+        ¬ specs.Link kind data.now next hdr rest }
 {
     if !matches!(kind, 0 | 43 | 44 | 51 | 60) { return Ok(None); }
     if data.len() < 2 { return Err(Error::Truncated); }
@@ -197,7 +201,9 @@ pub fn extension(kind: u8, data: &[u8]) -> Result<Option<Extension<'_>>, Error>
 }
 
 #[total]
-fn validate_tlvs(mut bytes: &[u8]) -> Result<(), Error> {
+fn validate_tlvs(mut bytes: &[u8]) -> Result<(), Error>
+    ensures { result ≡ Ok tt ↔ specs.tlvs bytes.now ≡ true }
+{
     while let Some((&kind, rest)) = bytes.split_first() {
         if kind == 0 {
             bytes = rest;
@@ -230,9 +236,23 @@ pub fn walk(packet: Packet<'_>, limit: u8) -> Result<Upper<'_>, Error>
     ensures fragment_data {
         (u : _) → result ≡ Ok u → specs.Walkable packet.src packet.next packet.payload.now limit →
         packet.next ≡ 44 → (u.count ≡ 1) × (u.data.now ≡ specs.drop 8 packet.payload.now) }
+    ensures initial {
+        (u : _) → result ≡ Ok u → specs.Walkable packet.src packet.next packet.payload.now limit →
+        packet.next ≡ 44 → u.noninitial ≡ false → specs.flags packet.payload.now / 8 ≡ 0 }
     ensures direct {
         (u : _) → result ≡ Ok u → specs.Terminal packet.next →
         (u.count ≡ 0) × (u.protocol ≡ packet.next) × (u.data.now ≡ packet.payload.now) × (u.noninitial ≡ false) }
+    ensures route {
+        (u : _) → result ≡ Ok u →
+        specs.Walks packet.next packet.payload.now limit 0 false u.protocol u.data.now u.noninitial u.count }
+    ensures accepts_route {
+        (e : _) → result ≡ Err e → specs.is_v4 packet.src ≡ false →
+        (last : ℕ) (suffix : specs.Octets) (noninitial : Bool) (used : ℕ) →
+        ¬ specs.Walks packet.next packet.payload.now limit 0 false last suffix noninitial used }
+    ensures fields {
+        (u : _) → result ≡ Ok u → (last : ℕ) (suffix : specs.Octets) (noninitial : Bool) (used : ℕ) →
+        specs.Walks packet.next packet.payload.now limit 0 false last suffix noninitial used →
+        (u.protocol ≡ last) × (u.data.now ≡ suffix) × (u.noninitial ≡ noninitial) × (u.count ≡ used) }
 {
     if !packet.src.is_ipv6() { return Err(Error::Version); }
     let mut protocol = packet.next;

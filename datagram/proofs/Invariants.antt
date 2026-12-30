@@ -2,17 +2,18 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.rattler_datagram.crate.given use reassemble-given, part-given, layout6-given, fragment-given, copy_options-given
-from Rattle.rattler_datagram.specs use Pending, Cuts, Selected, Plan, Deliverable, Live
+from Rattle.rattler_datagram.specs use Pending, Cuts, Selected, Journey, Arrivals, Live
 from Prim.Native.Nat use ◌-◌, ◌≤◌
-from Rattle.rattler_datagram.specs use Chain, First6
+from Rattle.rattler_datagram.specs use Chain, First6, Fragment, Parsed6, Locate
 from native.List use length
 from std.Path use ◌≡◌
+from Rattle.rattler_datagram.specs.Send use Direct, FirstPayload
 
 abbrev pub reassemble {𝓁} : reassemble-given {𝓁, _}
 reassemble = record {
   loop-datagram = λ now.
      Pending now.batch.now now.datagram-iterator now.slot now.meta now.v4
-     × ((p : Plan) → Deliverable p now.batch.now → Live p now.datagram-iterator now.slot now.meta now.v4);
+     × ((p : Journey) → Arrivals p now.batch.now → Live p now.datagram-iterator now.slot now.meta now.v4);
 }
 
 abbrev pub part {𝓁} : part-given {𝓁, _}
@@ -20,20 +21,24 @@ part = record {
     loop-protocol = λ now.
       (First6 now.p.raw.now now.p.header.now now.p.payload.now now.p.next →
       Chain now.p.raw.now now.link now.protocol now.rest.now)
-      × (now.p.next ≡ 44 → (now.link ≡ 6) × (now.protocol ≡ 44) × (now.rest.now ≡ now.p.payload.now));
+      × (now.p.next ≡ 44 → (now.link ≡ 6) × (now.protocol ≡ 44) × (now.rest.now ≡ now.p.payload.now))
+      × ((f : Fragment) → Parsed6 now.p.raw.now now.p.payload.now now.p.src now.p.dst now.p.next f →
+          Locate now.p.raw.now f now.link now.protocol now.rest.now × (length now.rest.now ≤ length now.p.raw.now));
     loop-protocol-measure = λ now. length now.rest;
 }
 
 abbrev pub layout6 {𝓁} : layout6-given {𝓁, _}
 layout6 = record {
-    loop-protocol = λ now. length now.rest.now ≤ length now.p.payload.now;
+    loop-protocol = λ now. (length now.rest.now ≤ length now.p.payload.now)
+        × (Direct now.p.next → (now.protocol ≡ now.p.next) × (now.link ≡ 6) × (now.split ≡ 40));
     loop-protocol-measure = λ now. length now.rest;
 }
 
 abbrev pub fragment {𝓁} : fragment-given {𝓁, _}
 fragment = record {
     loop-offset = λ now. (now.offset ≤ length now.body.now)
-        × Cuts now.header.now now.body.now now.copied now.v4 now.link now.mtu now.id now.offset now.packets;
+        × Cuts now.header.now now.body.now now.copied now.v4 now.link now.mtu now.id now.offset now.packets
+        × FirstPayload now.v4 now.header.now now.body.now now.need now.packets;
     loop-offset-measure = λ now. length now.body - now.offset;
 }
 

@@ -54,57 +54,87 @@ fragment and reject a mix of Not-ECT and ECN-capable fragments.
 
 ## When delivery is guaranteed
 
-The [transit theorem](specs/Transit.antt) connects the postcondition
-`fragment.split` to the precondition of `reassemble.delivered`. For a
-successful split into frames `F`, the following are sufficient.
+For IPv4 or IPv6 with a terminal protocol right after the base header,
+a successful `fragment` call and delivery of its frames exactly once
+suffice. Any permutation works. [Admission.source](specs/Admission.antt)
+derives the following facts from `fragment.split` and the source profile.
 
-- [Shape](specs/Offsets.antt) requires a 20–60 byte IPv4 header and at
-  most 40 copied option bytes, both word aligned. The IPv6 split is at
-  byte 40 with the preceding link at byte 6.
-- [Supported](specs/Transit.antt) requires each frame in sender order
-  to satisfy [Readable](specs/Read.antt). This is a predicate on raw
-  bytes. IPv4 requires framing, checksum, a nonzero fragment field and
-  clear reserved and DF bits. IPv6 requires a non-atomic Fragment
-  immediately after the base header and a terminal protocol without a
-  transport-specific minimum. This excludes TCP, UDP, ICMPv6, DCCP,
-  SCTP and UDP-Lite on the IPv6 path.
-- [Fits](specs/Delivery.antt) requires a representable final length
-  with the restored offset-zero header.
-- The received list is any permutation (`Permᴰ`) of `F`. Every frame
-  arrives once, unchanged.
+- [Shape](specs/Offsets.antt) bounds the IPv4 header and the padded
+  copied options. On this IPv6 path the sender inserts Fragment at
+  byte 40 and rewrites byte 6.
+- [Supported](specs/Transit.antt) checks the [raw bytes](specs/Read.antt)
+  of every emitted fragment. For IPv4 this includes lengths, checksum,
+  option syntax, fragmentation flags and offset. For IPv6 it includes
+  the non-atomic Fragment and the first upper-layer header. The sender's
+  `firstUpper` proof uses [prefix preservation](specs/Upper.antt) for
+  TCP, UDP, ICMPv6, UDP-Lite, SCTP and DCCP. Other terminal protocols
+  have a zero minimum in this library.
+- [Fits](specs/Delivery.antt) bounds the final length after restoring
+  the offset-zero header. Eight-byte alignment bounds the number of
+  frames by 8,192.
 
 [Flow](specs/Flow.antt) recovers both addresses, protocol, assigned ID
-and the byte containing ECN. [Offsets](specs/Offsets.antt) recovers
-the exact span and payload. [Order](specs/Order.antt) transports
-the partition through the permutation. Eight-byte alignment and the
-length bound imply at most 8,192 frames. The proof selects the first
-**sent** frame as the source of the header, even when it arrives last.
+and the byte containing ECN. [Offsets](specs/Offsets.antt) recovers the
+exact span and payload. [Order](specs/Order.antt) transports the
+partition through the permutation. [Transit](specs/Transit.antt)
+combines these into `Deliverable`. The `delivery` lemma turns that into
+`Arrivals`, the premise of the [executable contract](src/lib.rt).
+`reassemble.delivered` then guarantees `Ok (arrived j)`. The `Live`
+invariant tracks both outstanding spans and bytes already stored.
+The [slot proof](../fragments/specs/Delivery.antt) guarantees each
+insertion and the final end.
 
-The theorem produces a [Deliverable](specs/Delivery.antt) witness
-without assuming successful parsing, insertion or completion. The
-`Live` invariant tracks which bytes remain to arrive and which match
-the sender body in the slot. The [slot proof](../fragments/specs/Delivery.antt)
-guarantees each insertion and the final end. The executable
-[reassemble contract](src/lib.rt) therefore yields `Ok (expected p)`
-for every such order. This is the original body under the restored,
-adjusted and finalized offset-zero header. A new IPv4 ID can change both
-the ID and checksum relative to the original input.
+## One successful hop
 
-[Concrete AnTT witnesses](proofs/Witness.antt) cover both receive orders
-for two fragments in each family. They also instantiate `transit` with
-an IPv4 ID change and three IPv6 fragments delivered with offset zero
-last. These are explicit mathematical splits. The Go tests separately
-exercise the compiled sender.
+[EndToEnd.source_relay](specs/EndToEnd.antt) compares two paths for
+the same source profile. One restores the sender's datagram and forwards
+it once. The other forwards each frame once, optionally marks any subset
+of ECN-capable frames CE, permutes them and reassembles. Both reassemblies
+succeed. Their final forwarded bytes agree after applying the combined
+CE mark to the first path. The comparison starts with the assigned ID.
+Replacing the original IPv4 ID also changes the checksum.
+
+The theorem uses [packet forwarding](../packet/proofs/Forward.antt)
+eligibility for the restored datagram and all fragments, the restored
+family and the IPv4 recomputation guarantee. [Hop](specs/Hop.antt)
+models the exact forwarding output followed by an external CE edit,
+including a fresh IPv4 checksum. [ReadHop](specs/ReadHop.antt) proves
+the frames remain readable. [Relay](specs/Relay.antt) transports
+the key, coverage and marks through any permutation, then
+[Whole](specs/Whole.antt) relates the header edits to forwarding the
+entire restored datagram. [Witnesses](proofs/Witness.antt) instantiate
+these contracts for both families, including CE arriving before the
+unmarked offset-zero frame.
+
+## Longer IPv6 chains
+
+For any [Arrivals](specs/Delivery.antt) witness the same successful
+receiver contract applies. Each fragment description must follow from
+its wire bytes. [Extended](specs/Extended.antt) checks IPv6 framing,
+a [Walks](../packet/specs/Walk.antt) derivation with budget eight,
+the first Fragment location and preceding link, non-atomic flags and
+the upper-layer extent on initial frames. The batch must have one key,
+a compatible ECN class (all Not-ECT or all ECN-capable), a representable
+restored length, exact body coverage and the header from offset zero.
+The result propagates CE from any frame. `Relay.reorder` preserves these
+conditions under any permutation. [ChainWitness](proofs/ChainWitness.antt)
+checks the 73 output bytes for Hop-by-Hop, Routing, Fragment at byte 56,
+Destination Options and UDP, in both orders with or without a CE mark.
 
 ## Test boundary
 
-We have no theorem that every successful split satisfies `Supported`
-or that arbitrary extension chains and mixed ECN values are accepted.
-The exact-output guarantee for **successful** assembly still applies to
-those cases. [Delivery tests](../oracle/delivery_test.go) check four
-wire fixtures, including Hop-by-Hop. They compare the sender with an
-independent Go reference, then check 1,680 permutations and 59,520
-incomplete, duplicate or substituted batches. [Other cases](../oracle/fragment_test.go)
-include maximum batches, conflicting keys, nonzero ECN and
-[upper-layer bounds](../docs/RFC.md). Network delivery, transport
-semantics and ID uniqueness remain outside this model.
+For arbitrary IPv6 extension chains we still require the received-byte
+conditions. Deriving them from a successful split and forwarding across
+all such chains remains open. No theorem guarantees a split for every
+source and MTU, network delivery, ID uniqueness or transport semantics.
+
+[Delivery tests](../oracle/delivery_test.go) check 1,680 permutations
+and 59,520 incomplete, duplicate or substituted batches. The [hop
+matrix](../oracle/relay_test.go) compares the compiled sender, forwarder
+and receiver with independent Go bytes. Nine fixtures cover five hop
+counts and four ECN values. All 24 orders of four frames are exercised
+on live paths, including every CE subset for both ECT codepoints.
+The matrix covers 22,032 successful assemblies, 27,216 inconsistent ECN
+rejections and 12 short-first-header rejections at the receiver.
+[Other tests](../oracle/fragment_test.go) cover maximum batches,
+conflicting keys and [upper-layer bounds](../docs/RFC.md).

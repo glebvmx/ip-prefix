@@ -1,0 +1,106 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌≤◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌
+from native.List use length, take, drop, take_left, set, length-append, get_or-append
+from std.Path use ◌≡◌, ap, sym, refl, ◌∙◌
+from std.List use [], ◌∷◌, ◌++◌
+from std.Bool use Bool, true, false
+from Rattle.core.specs.Numbers.Bits use big_endian
+from Rattle.rattler_packet.specs use ipv4, changed, write4, Recomputed, ihl
+from Rattle.rattler_forward.specs use raw, checked
+from Rattle.rattler_datagram.specs.Wire use Bytes, byte, wire, v4_header
+from Rattle.rattler_datagram.specs.Hop use edit, notify, prefix
+from Rattle.rattler_datagram.specs.Offsets use final4
+from Rattle.rattler_datagram.specs.Delivery use Fits
+
+-- IPv6 rewrites the length at bytes 4 and 5, disjoint from ECN and
+-- Hop Limit. The remaining bytes include any extension headers.
+whole6 : (ce : Bool) (hi lo : ℕ) (h body : Bytes) → 12 ≤ length h
+    → let x = wire h body false in ipv4 x ≡ false →
+       wire (edit false ce hi lo h) body false ≡ notify false ce (changed x)
+whole6 ce hi lo h body room =
+    prefix {P = λ hdr. let x = wire hdr body false in ipv4 x ≡ false →
+       wire (edit false ce hi lo hdr) body false ≡ notify false ce (changed x)}
+       h room λ a b c d e f g i j k l m t ver. rw ver (run ce a b c d e f g i j k l m t)
+    where
+      run : (on : Bool) (a b c d e f g i j k l m : ℕ) (t : Bytes)
+        → let hdr = a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ i ∷ j ∷ k ∷ l ∷ m ∷ t in
+          let x = wire hdr body false in
+          wire (edit false on hi lo hdr) body false ≡ notify false on (set x 7 (i - 1))
+      run true _ _ _ _ _ _ _ _ _ _ _ _ _ = refl
+      run false _ _ _ _ _ _ _ _ _ _ _ _ _ = refl
+
+-- There is only one final checksum, over the complete changed header
+-- with bytes 10 and 11 cleared. Its input includes the IPv4 options.
+abbrev stamp : Bool → Bytes → Bytes → Bytes
+stamp ce blank x =
+    let c = checked (raw true blank) in
+    edit true ce (c / 256 % 256) (c % 256) x
+
+octets : (c : ℕ) → big_endian 2 c ≡ [ c / 256 % 256, c % 256 ]
+octets c = grind_qf
+
+normalized : (ce : Bool) (hi lo : ℕ) (h body : Bytes) → 12 ≤ length h
+    → wire (edit true ce hi lo h) body true
+      ≡ stamp ce (edit true ce 0 0 (v4_header h (length body))) (wire h body true)
+normalized ce hi lo h body room =
+    prefix {P = λ hdr. wire (edit true ce hi lo hdr) body true
+      ≡ stamp ce (edit true ce 0 0 (v4_header hdr (length body))) (wire hdr body true)}
+      h room λ a b c d e f g i j k l m t.
+        let hdr = a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ i ∷ j ∷ k ∷ l ∷ m ∷ t in
+        let blank = edit true ce 0 0 (v4_header hdr (length body)) in
+        ap (λ ys. (take 10 blank ++ (ys ++ drop 12 blank)) ++ body)
+           (octets (checked (raw true blank)))
+
+-- The header length encoded by wire is the IHL at the forwarding hop.
+extent : (h body : Bytes) → Fits true (length h) (length body)
+    → ihl (wire h body true) ≡ length h
+extent h body fits =
+    let bounds = fits.0 refl in
+    let info = final4 h (length body) bounds.0 bounds.1 bounds.2 in
+    let at = get_or-append (v4_header h (length body)) body 0 0
+                (omega only (info.0, bounds.0)) in
+    omega only (at, info.1, bounds)
+
+blank_header : (ce : Bool) (h body : Bytes) → 12 ≤ length h
+    → take (length h) (edit true ce 0 0 (wire h body true))
+      ≡ edit true ce 0 0 (v4_header h (length body))
+blank_header ce h body room =
+    prefix {P = λ hdr. take (length hdr) (edit true ce 0 0 (wire hdr body true))
+      ≡ edit true ce 0 0 (v4_header hdr (length body))}
+      h room λ a b c d e f g i j k l m t.
+        let hdr = a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ i ∷ j ∷ k ∷ l ∷ m ∷ t in
+        take_left (edit true ce 0 0 (v4_header hdr (length body))) body
+
+-- If CE is set, seal replaces both checksum bytes after painting.
+-- Otherwise use the checksum supplied by the forwarding theorem.
+forwarded : (ce : Bool) (x : Bytes) → 12 ≤ length x → Recomputed x (changed x)
+    → notify true ce (changed x) ≡ stamp ce (take (ihl x) (edit true ce 0 0 x)) x
+forwarded ce x room valid =
+    ap (notify true ce) valid.0 ∙ prefix {P = λ xs.
+        notify true ce (write4 xs (checked (raw true (take (ihl xs) (write4 xs 0)))))
+        ≡ stamp ce (take (ihl xs) (edit true ce 0 0 xs)) xs}
+        x room (run ce)
+    where
+      run : (on : Bool) (a b c d e f g i j k l m : ℕ) (t : Bytes)
+        → let xs = a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ i ∷ j ∷ k ∷ l ∷ m ∷ t in
+          notify true on (write4 xs (checked (raw true (take (ihl xs) (write4 xs 0)))))
+          ≡ stamp on (take (ihl xs) (edit true on 0 0 xs)) xs
+      run true _ _ _ _ _ _ _ _ _ _ _ _ _ = refl
+      run false _ _ _ _ _ _ _ _ _ _ _ _ _ = refl
+
+pub whole : (v4 ce : Bool) (hi lo : ℕ) (h body : Bytes) → Fits v4 (length h) (length body)
+    → let x = wire h body v4 in (ipv4 x ≡ v4) → (v4 ≡ true → Recomputed x (changed x))
+    → wire (edit v4 ce hi lo h) body v4 ≡ notify v4 ce (changed x)
+whole false ce hi lo h body fits ver _ =
+    whole6 ce hi lo h body (omega only (fits.1 refl)) ver
+whole true ce hi lo h body fits _ valid =
+    let x = wire h body true in
+    let bounds = fits.0 refl in
+    let room : 12 ≤ length h = omega only bounds in
+    let n = (final4 h (length body) bounds.0 bounds.1 bounds.2).0 in
+    let size : 12 ≤ length x =
+        omega only (room, n, length-append (v4_header h (length body)) body) in
+    let cut = ap (λ i. take i (edit true ce 0 0 x)) (extent h body fits)
+            ∙ blank_header ce h body room in
+    normalized ce hi lo h body room ∙ sym (forwarded ce x size (valid refl)
+      ∙ ap (λ header. stamp ce header x) cut)

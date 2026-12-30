@@ -1,0 +1,101 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌≤◌, ◌<◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌
+from native.List use get_elem?-eq-get_or, length, take, drop, set
+from std.List use ◌∷◌
+from std.Bool use Bool, true, false
+from std.Logic use inl, inr
+from std.Path use ◌≡◌, refl, sym
+from Rattle.rattler_packet.specs use ipv4, changed, Recomputed, verify4, counter, Eligible
+from Rattle.rattler_forward.specs use raw, checked
+from Rattle.rattler_datagram.specs.Wire use Bytes, byte
+from Rattle.rattler_datagram.specs.Read use Readable, Read4, Read6, size4
+from Rattle.rattler_datagram.specs.Hop use paint, edit, notify, seal, prefix, sent, twelve
+
+keep_options : (xs : Bytes) (n hi lo : ℕ) (on : Bool) → 12 ≤ length xs → 12 ≤ n
+    → drop 20 (take n (edit true on hi lo xs)) ≡ drop 20 (take n xs)
+keep_options xs n hi lo on room enough =
+    let at : n ≡ twelve (n - 12) = omega only enough in
+    rw at (prefix {P = λ x. drop 20 (take (twelve (n - 12)) (edit true on hi lo x))
+           ≡ drop 20 (take (twelve (n - 12)) x)} xs room
+           (λ a b c d e f g h i j k l tail. refl))
+
+read4 : (xs : Bytes) (on : Bool) (hi lo : ℕ) → 12 ≤ length xs
+    → Read4 xs → verify4 (edit true on hi lo xs) ≡ 0 → Read4 (edit true on hi lo xs)
+read4 xs on hi lo room =
+    prefix {P = λ x. Read4 x → verify4 (edit true on hi lo x) ≡ 0 → Read4 (edit true on hi lo x)}
+       xs room λ a b c d e f g h i j k l tail valid check.
+          let x = a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ i ∷ j ∷ k ∷ l ∷ tail in
+          let framed = valid.0 in
+          let kept = keep_options x (size4 x) hi lo on omega (omega only framed.0) in
+          ((framed.0, framed.1, framed.2, framed.3, framed.4, framed.5, framed.6,
+             rw kept framed.7), check, valid.2, valid.3)
+
+read6 : (xs : Bytes) (on : Bool) (hi lo : ℕ) → 12 ≤ length xs
+    → Read6 xs → Read6 (edit false on hi lo xs)
+read6 xs on hi lo room =
+    prefix {P = λ x. Read6 x → Read6 (edit false on hi lo x)}
+       xs room λ a b c d e f g h i j k l tail valid. valid
+
+-- ECN marking changes the first IPv4 word. On the modeled path the
+-- network writes the checksum over the complete marked header.
+abbrev Credit : Bytes → ℕ → ℕ → Type 0
+Credit x n c =
+    let blank = set (set x 10 0) 11 0 in
+    let filled = set (set blank 10 (c / 256 % 256)) 11 (c % 256) in
+    raw true (take n filled) ≡ raw true (take n blank) + c
+
+credited : (xs : Bytes) (n c : ℕ) → 12 ≤ length xs → 12 ≤ n → c ≤ 65535 → Credit xs n c
+credited xs n c room enough bound =
+    let at : n ≡ twelve (n - 12) = omega only enough in
+    rw at (prefix {P = λ x. Credit x (twelve (n - 12)) c} xs room
+        (λ a b d e f g h i j k l m tail. omega only bound))
+
+sealed : (xs : Bytes) → 12 ≤ length xs → 12 ≤ size4 xs → checked (raw true (take (size4 (seal xs)) (seal xs))) ≡ 0
+sealed xs room enough =
+    let blank = set (set xs 10 0) 11 0 in
+    let sum = raw true (take (size4 xs) blank) in
+    let ok = credited xs (size4 xs) (checked sum) room enough omega in
+    let size = prefix {P = λ x. size4 (seal x) ≡ size4 x}
+        xs room (λ a b c d e f g h i j k l tail. refl) in
+    rw size (omega only ok)
+
+checksum : (xs : Bytes) (on : Bool) → 12 ≤ length xs → 12 ≤ size4 xs → ipv4 xs ≡ true
+    → Recomputed xs (changed xs) → verify4 (notify true on (changed xs)) ≡ 0
+checksum xs false _ _ _ verified = verified.1
+checksum xs true room enough ver _ =
+    let y = changed xs in
+    let painted = set y 1 (paint true true (byte y 1)) in
+    let kept : (length painted ≡ length xs) × (size4 painted ≡ size4 xs) =
+        prefix {P = λ x. ipv4 x ≡ true →
+            let p = set (changed x) 1 (paint true true (byte (changed x) 1)) in
+            (length p ≡ length x) × (size4 p ≡ size4 x)}
+           xs room (λ a b c d e f g h i j k l tail v. rw v (refl, refl)) ver in
+    sealed painted (omega only (room, kept.0)) (omega only (enough, kept.1))
+
+-- The receiver accepts every previously readable frame after a
+-- successful hop, with or without the additional CE transformation.
+pub forwarded : (v4 on : Bool) (x : Bytes) → Readable v4 x → ipv4 x ≡ v4
+    → (v4 ≡ true → Recomputed x (changed x)) → Readable v4 (notify v4 on (changed x))
+forwarded false on x valid ver _ =
+    let room : 12 ≤ length x = omega only valid.0.0 in
+    let y = notify false on (changed x) in
+    rw (sent false on x room ver) (read6 x on (byte y 10) (byte y 11) room valid)
+forwarded true on x valid ver updated =
+    let room : 12 ≤ length x = omega only (valid.0.0, valid.0.3) in
+    let y = notify true on (changed x) in
+    let eq = sent true on x room ver in
+    let verified = checksum x on room (omega only valid.0.0) ver (updated refl) in
+    rw eq (read4 x on (byte y 10) (byte y 11) room valid (rw (sym eq) verified))
+
+-- The framing and checksum checks used at reception are also enough
+-- to forward the fragment when the TTL or Hop Limit allows one hop.
+pub controls : (v4 : Bool) (x : Bytes) → Readable v4 x →
+    (ipv4 x ≡ v4) × (12 ≤ length x) × (1 < counter x → Eligible x)
+controls false x valid =
+    let version : ipv4 x ≡ false = grind only valid.0.3 in
+    (version, omega only valid.0.0, λ live. (inr valid.0, live, grind only version))
+controls true x valid =
+    let room : 12 ≤ length x = omega only (valid.0.0, valid.0.3) in
+    let version : ipv4 x ≡ true = grind only (valid.0.0, valid.0.1, valid.0.5,
+        get_elem?-eq-get_or x 0 {n = 0} (omega only room)) in
+    (version, room, λ live. (inl valid.0, live, λ _. valid.1))

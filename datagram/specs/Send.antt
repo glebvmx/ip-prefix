@@ -5,8 +5,13 @@ from native.Bool use ltb
 from std.Bool use Bool, true, false, cond, ◌&&◌
 from std.Path use ◌≡◌
 from std.List use List, [], ◌∷◌, ◌++◌
-from Rattle.rattler_datagram.specs.Wire use Bytes, wire, fragment_header
+from Rattle.rattler_datagram.specs.Wire use Bytes, wire, fragment_header, byte
 from Rattle.rattler_datagram.specs.Options use Copied
+from Rattle.rattler_packet.specs use Framed, Terminal, ipv4, ihl
+from Rattle.rattler_datagram.specs.Upper use UpperOK
+
+abbrev pub Direct : ℕ → Type 0
+Direct = Terminal
 
 abbrev pub template : Bytes → Bytes → Bool → ℕ → Bytes
 template header copied v4 i = cond (v4 && ltb 0 i) (take 20 header ++ copied) header
@@ -27,6 +32,12 @@ pub data Cuts (header body copied : Bytes) (v4 : Bool) (link mtu id : ℕ) :
                    (drop off (take (off + n) body)) v4
     → Cuts header body copied v4 link mtu id (off + n) (frames ++ [ frame ])
 
+-- Track the minimum accepted upper-layer extent across appends.
+abbrev pub FirstPayload : Bool → Bytes → Bytes → ℕ → List Bytes → Type 0
+FirstPayload v4 h body need frames =
+    v4 ≡ false → length h ≡ 40 → (x : Bytes) (tail : List Bytes) → frames ≡ x ∷ tail →
+    (n : ℕ) × (need ≤ 40 + n) × (n ≤ length body) × (drop 48 x ≡ take n body)
+
 pub record Split (xs : Bytes) (mtu id : ℕ) (frames : List Bytes) : Type 0 where
   pub header : Bytes
   pub body : Bytes
@@ -34,6 +45,13 @@ pub record Split (xs : Bytes) (mtu id : ℕ) (frames : List Bytes) : Type 0 wher
   pub v4 : Bool
   pub link : ℕ
   pub partition : header ++ body ≡ xs
+  pub framing : Framed xs
+  pub family : v4 ≡ ipv4 xs
+  pub oversized : mtu < length xs
+  pub split4 : v4 ≡ true → header ≡ take (ihl xs) xs
+  pub split6 : v4 ≡ false → Terminal (byte xs 6) → (length header ≡ 40) × (link ≡ 6)
+  pub firstUpper : v4 ≡ false → Terminal (byte xs 6) → (x : Bytes) (tail : List Bytes)
+      → frames ≡ x ∷ tail → UpperOK (byte xs 6) (drop 48 x)
   pub copying : v4 ≡ true → Copied (drop 20 header) copied
   pub width : id < 4294967296
   pub assigned : v4 ≡ true → id ≤ 65535

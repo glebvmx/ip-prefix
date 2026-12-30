@@ -1,0 +1,129 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from native.List use get_or-take, get_or-drop
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌
+from std.Bool use Bool, true, false, cond
+from std.List use [], ◌∷◌, ◌++◌
+from std.Logic use inr
+from Rattle.rattler_packet.specs use done6, follow6, partial6
+from Rattle.rattler_datagram.specs.Wire use Bytes, Fragment, byte, restore
+from Rattle.rattler_datagram.specs.Extended use Extended, desc_at, here6, later6
+from Rattle.rattler_datagram.specs.Delivery use Journey, InputFrame, Arrivals, arrived
+
+-- 2001:db8::1 to 2001:db8::2. Hop-by-Hop and Routing precede
+-- Fragment at 56. The Routing header holds the link at 48.
+abbrev endpoints : Bytes
+endpoints = [ 32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+              32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2 ]
+
+abbrev hop : Bytes
+hop = [ 43, 0, 1, 4, 0, 0, 0, 0 ]
+
+abbrev routing : Bytes
+routing = [ 44, 0, 253, 0, 0, 0, 0, 0 ]
+
+abbrev initial : Bytes
+initial = [ 60, 0, 0, 1, 18, 52, 86, 120 ]
+
+abbrev final : Bytes
+final = [ 60, 0, 0, 16, 18, 52, 86, 120 ]
+
+abbrev destination : Bytes
+destination = [ 17, 0, 1, 4, 0, 0, 0, 0 ]
+
+abbrev udp : Bytes
+udp = [ 48, 57, 0, 53, 0, 9, 106, 249 ]
+
+abbrev body : Bytes
+body = destination ++ udp ++ [ 9 ]
+
+abbrev pub first : Bytes
+first = [ 96, 32, 0, 0, 0, 40, 0, 64 ] ++ endpoints ++ hop ++ routing ++ initial ++ destination ++ udp
+
+abbrev pub last : Bool → Bytes
+last ce = [ 96, cond ce 48 32, 0, 0, 0, 25, 0, 64 ] ++ endpoints ++ hop ++ routing ++ final ++ [ 9 ]
+
+abbrev read : Bytes → Fragment
+read xs = desc_at xs 56 48
+
+-- Only the first fragment reaches Destination Options and UDP.
+first_valid : Extended first (read first)
+first_valid = record {
+    frame = (omega, omega, refl, refl, (refl, refl));
+    last = 17; suffix = udp; noninitial = false; used = 4;
+    path = follow6 {next = 43} {hdr = hop} {rest = routing ++ initial ++ destination ++ udp}
+        grind_qf grind_qf grind_qf
+        (follow6 {next = 44} {hdr = routing} {rest = initial ++ destination ++ udp}
+          grind_qf grind_qf grind_qf
+          (follow6 {next = 60} {hdr = initial} {rest = destination ++ udp}
+            grind_qf grind_qf grind_qf
+            (follow6 {next = 17} {hdr = destination} {rest = udp}
+              grind_qf grind_qf grind_qf (done6 grind_qf omega))));
+    upper = grind_qf;
+    locate = later6 {next = 43} {hdr = hop} {tail = routing ++ initial ++ destination ++ udp}
+        grind_qf grind_qf
+        (later6 {next = 44} {hdr = routing} {tail = initial ++ destination ++ udp}
+          grind_qf grind_qf
+          (here6 {next = 60} {hdr = initial} {tail = destination ++ udp} grind_qf grind_qf))
+}
+
+last_valid : (ce : Bool) → Extended (last ce) (read (last ce))
+last_valid ce = record {
+    frame = (omega, omega, refl, refl, (refl, refl));
+    last = 60; suffix = [ 9 ]; noninitial = true; used = 3;
+    path = follow6 {next = 43} {hdr = hop} {rest = routing ++ final ++ [ 9 ]}
+        grind_qf grind_qf grind_qf
+        (follow6 {next = 44} {hdr = routing} {rest = final ++ [ 9 ]}
+          grind_qf grind_qf grind_qf
+          (partial6 {hdr = final} grind_qf grind_qf omega));
+    upper = grind_qf;
+    locate = later6 {next = 43} {hdr = hop} {tail = routing ++ final ++ [ 9 ]}
+        grind_qf grind_qf
+        (later6 {next = 44} {hdr = routing} {tail = final ++ [ 9 ]}
+          grind_qf grind_qf
+          (here6 {next = 60} {hdr = final} {tail = [ 9 ]} grind_qf grind_qf))
+}
+
+abbrev pub trip : Bool → Journey
+trip ce = record {
+    plan = record { key = (read first).key; header = restore false (read first); body = body; ecn = 32 };
+    read = read; ce = ce
+}
+
+head : (ce : Bool) → InputFrame (trip ce) first
+head ce = record {
+    valid = inr (refl, first_valid); owner = refl;
+    content = (omega, λ j lt. ap (byte body) {y = j} omega ∙ sym (get_or-take 16 body j 0 lt));
+    compatible = refl; header = λ _. refl
+}
+
+tail : (ce : Bool) → InputFrame (trip ce) (last ce)
+tail ce = record {
+    valid = inr (refl, last_valid ce); owner = refl;
+    content = (omega, λ j _. sym (get_or-drop 16 body j 0));
+    compatible = grind_qf; header = grind_qf
+}
+
+pub ordered : (ce : Bool) → Arrivals (trip ce) [ first, last ce ]
+ordered ce = record {
+    bound = omega; positive = omega; fits = grind_qf;
+    inputs = (head ce, (tail ce, tt));
+    cover = ((grind_qf, (grind_qf, tt)), λ i lt. grind_qf);
+    congestion = grind_qf
+}
+
+pub reversed : (ce : Bool) → Arrivals (trip ce) [ last ce, first ]
+reversed ce = record {
+    bound = omega; positive = omega; fits = grind_qf;
+    inputs = (tail ce, (head ce, tt));
+    cover = ((grind_qf, (grind_qf, tt)), λ i lt. grind_qf);
+    congestion = grind_qf
+}
+
+-- The base Payload Length becomes 33. The restored Routing link
+-- names Destination Options and CE from the tail survives either order.
+pub output : (ce : Bool) → arrived (trip ce) ≡
+    [ 96, cond ce 48 32, 0, 0, 0, 33, 0, 64 ] ++ endpoints ++ hop
+    ++ [ 60, 0, 253, 0, 0, 0, 0, 0 ] ++ destination ++ udp ++ [ 9 ]
+output true = refl
+output false = refl

@@ -3,10 +3,48 @@ from RattleGenerated.Prelude use ThisTarget
 mod Send ⦃this_target : ThisTarget⦄ where
 use Rattle.rattler_datagram.crate.needs as goals
 from Rattle.rattler_datagram.specs.Send use begin, append
-from native.List use take-append-drop, length-drop, length-take_of_le, take, take_left
+from native.List use take-append-drop, length-drop, length-take_of_le, take, take_left, get_elem?-eq-get_or
+from std.Logic use inl, inr
+from Rattle.rattler_packet.specs use Terminal
+from Rattle.rattler_datagram.specs.Upper use UpperOK
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from std.Bool use Bool, false
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl
+from native.List use length, drop, drop_left
+from Rattle.rattler_datagram.specs.Wire use Bytes, wire, fragment_header, byte
+from Rattle.rattler_datagram.specs.Send use FirstPayload, Cuts, template
+from Rattle.rattler_datagram.specs.Offsets use read6
+from Rattle.rattler_datagram.specs.Transit use no_frames
+
+pub layout6-returns-clause-first {𝓁} : goals.layout6-returns-clause-first-goal {𝓁}
+layout6-returns-clause-first h v success direct k enough fits =
+    let basic = h.walk-upper.ensures.direct h.in_ok-upper.field-0 h.in_ok-upper.is direct in
+    let prefix = h.upper_size-minimum.ensures.prefix h.in_ok-minimum.field-0 h.in_ok-minimum.is
+        k grind_qf grind_qf in
+    grind only (prefix, basic)
+
+-- A later append cannot change the leading frame. The first append
+-- supplies the actual prefix length, including any transport options.
+pushed : {header body copied : Bytes} {v4 : Bool} {link mtu id off : ℕ} {frames : List Bytes}
+    (prior : Cuts header body copied v4 link mtu id off frames)
+    (need n : ℕ) (more : Bool) (frame : Bytes)
+    → FirstPayload v4 header body need frames
+    → (off ≡ 0 → length header ≡ 40 → need ≤ 40 + n) → off + n ≤ length body
+    → frame ≡ wire (fragment_header (template header copied v4 off) v4 link id off more)
+                   (drop off (take (off + n) body)) v4
+    → FirstPayload v4 header body need (frames ++ [ frame ])
+pushed {header = header} {body = body} {link = link} {id = id} {frames = []}
+    prior need n more frame _ enough fits emitted v6 size x tail head =
+    let at = no_frames prior refl in
+    let field = read6 header (take n body) link id 0 more size refl omega in
+    (n, enough at size, omega only (fits, at), grind only (emitted, at, head, field.1, v6))
+pushed {frames = y ∷ ys} prior need n more frame previous _ _ _ v6 size x tail head =
+    let prior_claim = previous v6 size y ys refl in
+    (prior_claim.0, prior_claim.1, prior_claim.2, grind only (prior_claim.3, head))
 
 pub fragment-loop-offset-init {𝓁} : goals.fragment-loop-offset-init-goal {𝓁}
-fragment-loop-offset-init h = (grind_qf, rw h.new-packets.ensures.value begin)
+fragment-loop-offset-init h = (grind_qf, rw h.new-packets.ensures.value begin, grind_qf)
 
 pub fragment-loop-offset-preserved {𝓁} : goals.fragment-loop-offset-preserved-goal {𝓁}
 fragment-loop-offset-preserved h =
@@ -21,16 +59,47 @@ fragment-loop-offset-preserved h =
         (append p.len p.more frame prev.invariant.1
           grind grind grind grind grind grind
           (grind_qf (span, tail, h.next_piece-piece.ensures.fit h.in-Some-next_piece.field-0 h.in-Some-next_piece.is,
-                     h.finish.ensures.size frame h.in_ok-finish.is, h.mark_fragment.ensures.size grind_qf)) grind))
+                     h.finish.ensures.size frame h.in_ok-finish.is, h.mark_fragment.ensures.size grind_qf)) grind),
+      rw h.push.ensures.value (pushed prev.invariant.1 h.if-v4.value-field-2 p.len p.more frame
+         prev.invariant.2 (λ at size. grind (length-take_of_le h.if-v4.value-field-1 h.args.raw.now grind_qf)) grind grind))
 
 pub fragment-returns-clause-split {𝓁} : goals.fragment-returns-clause-split-goal {𝓁}
 fragment-returns-clause-split h frames success =
     let prev = h.loop-offset in
     let input = h.in-Some.field-0 in
+    let p = h.in_ok-p.field-0 in
+    let control = h.parse-p.ensures.controls p h.in_ok-p.is in
+    let direct6 : h.is_ipv4-v4.result ≡ false → Terminal (byte h.args.raw.now 6)
+        → ((length input.0.now ≡ 40) × (h.if-v4.value-field-0 ≡ 6))
+        × ((x : Bytes) (tail : List Bytes) → frames ≡ x ∷ tail →
+            UpperOK (byte h.args.raw.now 6) (drop 48 x)) = λ v6 direct. elim h.if-v4.branch [
+          | inl way ↦ absurd (grind_qf (way.if-v4.is, v6))
+          | inr way ↦
+              let view = h.parse-p.ensures.fields p h.in_ok-p.is in
+              let protocol : p.next ≡ byte h.args.raw.now 6 =
+                  grind_qf (view, get_elem?-eq-get_or h.args.raw.now 0 {n = 6} grind_qf) in
+              let ext : Terminal p.next = rw protocol direct in
+              let info = way.layout6-link.ensures.direct way.in_ok-link.field-0 way.in_ok-link.is ext in
+              let size : length input.0.now ≡ 40 =
+                  grind_qf (info, length-take_of_le h.if-v4.value-field-1 h.args.raw.now grind_qf) in
+              let body : input.1.now ≡ p.payload.now =
+                  grind_qf (view, info, h.parse-p.ensures.bytes p h.in_ok-p.is, drop_left p.header.now p.payload.now) in
+              ((size, grind_qf), λ x tail head.
+                 let first = prev.invariant.2 v6 size x tail grind_qf in
+                 let upper = way.layout6-link.ensures.first way.in_ok-link.field-0 way.in_ok-link.is
+                     ext first.0 (grind_qf (h.parse-p.ensures.partition p h.in_ok-p.is,
+                         h.parse-p.ensures.lossless p h.in_ok-p.is, view, first.1))
+                     (grind_qf (first.2, body)) in
+                 grind only (first.3, body, protocol, upper))
+    ] in
     record {
       header = input.0.now; body = input.1.now; copied = h.in_ok-copied.field-0;
       v4 = h.is_ipv4-v4.result; link = h.if-v4.value-field-0;
       partition = grind_qf (take-append-drop h.if-v4.value-field-1 h.args.raw.now);
+      framing = control.0; family = grind_qf; oversized = grind_qf;
+      split4 = grind (take_left p.header.now p.payload.now);
+      split6 = λ v6 direct. (direct6 v6 direct).0;
+      firstUpper = λ v6 direct. (direct6 v6 direct).1;
       copying = λ v4. grind (h.copy_options-copied.ensures.selection h.in_ok-copied.field-0 h.in_ok-copied.is,
           take_left h.in_ok-p.field-0.header.now h.in_ok-p.field-0.payload.now);
       width = grind_qf;

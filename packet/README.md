@@ -80,14 +80,40 @@ as the executable.
    The proof starts with a received header that verifies to zero, so
    it covers both encodings of one's-complement zero at the input.
 
+## IPv6 extension traversal
+
+The [inductive relation `Walks`](specs/Walk.antt) describes supported
+chains directly from the payload bytes. Start with the base header's
+Next Header value, the complete payload, the caller's limit, a count of
+zero and no Fragment header seen. The last four indices are the returned
+protocol, exact remaining bytes, noninitial flag and total count.
+
+* `done6` stops on a terminal protocol, including ESP and No Next Header.
+* `follow6` consumes one `Link` with the encoded extent for Hop-by-Hop,
+  Routing, Destination Options, AH or Fragment. It enforces the count
+  limit, first position for Hop-by-Hop, unique Fragment header and
+  nonempty eight-byte alignment of data when M is set. AH requires an
+  even length field of at least two. For both options headers, a
+  byte-at-a-time recognizer checks Pad1 and TLV lengths.
+* `partial6` stops immediately after a noninitial Fragment header.
+  Its Next Header value is reported without interpreting the remaining
+  data as the start of another header.
+
+The [loop invariant](proofs/Invariants.antt) preserves this relation in
+both directions. The [proofs](proofs/Walk.antt) connect the executable
+extension reader, TLV validator and walk to the model. On IPv6 input
+every successful walk yields a derivation and every derivation rules
+out error. `unique_walk` proves all derivations agree on the four
+outputs. The simpler `Walkable` contract remains available to callers.
+
 ## Limits
 
 The round trip covers packets built through this API. Reconstructing a
 received packet with `build` can discard fields such as traffic class,
 flow label or fragment metadata. Use `wire` or `emit_into` for exact
 replay. Jumbograms and option-specific behavior are outside this model.
-`Walkable` is a sufficient condition. The proof of successful traversal
-does not cover arbitrary chains of multiple extension headers.
+Traversal checks the structural rules above. It does not establish
+option semantics, routing policy, AH authentication or transport validity.
 The [Go differential suite](../oracle/packets_test.go) tests extension
 order, malformed chains, complete forwarded bytes and rejection cases.
 The counter and checksum lemmas are described [separately](../forward/README.md).

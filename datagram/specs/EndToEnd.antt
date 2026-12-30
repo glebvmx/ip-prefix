@@ -1,0 +1,55 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from std.Path use ◌≡◌, refl
+from std.List use List, [], ◌∷◌, Permᴰ
+use std.List.Permᴰ
+from std.Bool use Bool, true
+from native.List use length
+from Rattle.rattler_packet.specs use Eligible, ipv4, changed, Recomputed
+from Rattle.rattler_datagram.specs.Wire use Bytes
+from Rattle.rattler_datagram.specs.Read use desc
+from Rattle.rattler_datagram.specs.Send use Split, Cuts, begin, append
+from Rattle.rattler_datagram.specs.Order use ExactSpans
+from Rattle.rattler_datagram.specs.Offsets use exact_spans
+from Rattle.rattler_datagram.specs.Transit use no_frames, plan, version_of, body_limit
+from Rattle.rattler_datagram.specs.Admission use DirectSource, conditions, source
+from Rattle.rattler_datagram.specs.Delivery use family, Arrivals, arrived, delivery, direct, marked
+from Rattle.rattler_datagram.specs.Hop use notify
+from Rattle.rattler_datagram.specs.Relay use Hop, Flight, trajectory, relay, baseline, original
+
+-- Derive the first offset from the sender history, before allowing
+-- the network to permute the forwarded frames.
+first : {h body copied : Bytes} {v4 : Bool} {link mtu id off : ℕ} {frames : List Bytes}
+    (c : Cuts h body copied v4 link mtu id off frames)
+    → ExactSpans c → (x : Bytes) (xs : List Bytes) → frames ≡ x ∷ xs → (desc v4 x).offset ≡ 0
+first begin _ x xs bad = absurd (grind_qf bad)
+first (append {frames = []} n more f prior _ _ _ _ _ _ _ _) exact x xs eq =
+    grind only (eq, exact.1, no_frames prior refl)
+first (append {frames = y ∷ ys} n more f prior _ _ _ _ _ _ _ _) exact x xs eq =
+    grind only (eq, first prior exact.0 y ys refl)
+
+self : (xs : List Bytes) → Permᴰ xs xs
+self [] = Permᴰ.nil
+self (x ∷ xs) = Permᴰ.cons refl (self xs)
+
+-- Both sides yield the premise of the actual reassembly postcondition.
+-- Successful split, forwarding and the source profile suffice. There is
+-- no separate frame admission, initial offset or slot hypothesis.
+pub source_relay : {input : Bytes} {mtu id : ℕ} (x y : Bytes) (xs ys batch : List Bytes)
+    (s : Split input mtu id (x ∷ xs)) → DirectSource input →
+    let p = plan s.v4 s.header s.body id (x ∷ xs) in
+    (hop : Hop (family p) x y) → Flight (family p) xs ys → Permᴰ (y ∷ ys) batch
+    → Eligible (baseline p) → ipv4 (baseline p) ≡ family p
+    → (family p ≡ true → Recomputed (baseline p) (changed (baseline p)))
+    → let j = trajectory p x y ys hop in
+        Arrivals (direct p) (x ∷ xs) × (arrived (direct p) ≡ baseline p)
+        × Arrivals j batch × (arrived j ≡ notify (family p) (marked (family p) batch) (changed (baseline p)))
+source_relay {id = id} x y xs ys batch s profile hop moves order eligible version check =
+    let p = plan s.v4 s.header s.body id (x ∷ xs) in
+    let d = source s profile (self (x ∷ xs)) in
+    let limit = body_limit (family p) (length p.header) (length p.body) d.fits in
+    let spans = exact_spans s.complete limit (conditions s profile).1 in
+    let zero : (desc (family p) x).offset ≡ 0 =
+        rw (version_of s.v4 s.header s.body id (x ∷ xs)) (first s.complete spans x xs refl) in
+    let forwarded = relay p x y xs ys batch hop moves d zero order eligible version check in
+    (delivery p (x ∷ xs) d, original p x d.inputs.0 zero, forwarded.0, forwarded.1)

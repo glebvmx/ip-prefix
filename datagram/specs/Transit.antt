@@ -49,7 +49,7 @@ first v4 [] x off hdr _ start eq = ((λ pos. absurd (omega only (pos, start refl
 first v4 (y ∷ ys) x off hdr nil _ eq =
     ((λ _. eq), λ atzero. absurd (grind_qf (nil atzero)))
 
-no_frames : {h body copied : Bytes} {v4 : Bool} {link mtu id off : ℕ} {frames : List Bytes}
+pub no_frames : {h body copied : Bytes} {v4 : Bool} {link mtu id off : ℕ} {frames : List Bytes}
     → Cuts h body copied v4 link mtu id off frames → frames ≡ [] → off ≡ 0
 no_frames begin _ = refl
 no_frames (append {frames = frames} n more x prior _ _ _ _ _ _ _ _) empty =
@@ -108,7 +108,7 @@ plan v4 h body id frames = record {
     key = source_key v4 h id; header = head v4 frames; body = body; ecn = code v4 h
 }
 
-version_of : (v4 : Bool) (h body : Bytes) (id : ℕ) (frames : List Bytes)
+pub version_of : (v4 : Bool) (h body : Bytes) (id : ℕ) (frames : List Bytes)
     → family (plan v4 h body id frames) ≡ v4
 version_of true _ _ _ _ = refl
 version_of false _ _ _ _ = refl
@@ -121,11 +121,11 @@ extent begin = omega
 extent (append {frames = frames} n more x prior positive aligned _ _ _ _ _ _) =
     omega only (extent prior, length-append frames [ x ], positive, aligned)
 
-body_limit : (v4 : Bool) (n size : ℕ) → Fits v4 n size → size ≤ 65535
+pub body_limit : (v4 : Bool) (n size : ℕ) → Fits v4 n size → size ≤ 65535
 body_limit true n size fits = omega only ((fits.0 refl).3)
 body_limit false n size fits = omega only ((fits.1 refl).0, (fits.1 refl).1)
 
--- The result is the exact precondition of reassemble.delivered.
+-- Delivery.delivery turns this result into the receiver precondition.
 pub transit : {xs : Bytes} {mtu id : ℕ} {frames arrivals : List Bytes}
     (s : Split xs mtu id frames) → Shape s.v4 s.header s.copied s.link
     → Supported s.v4 frames → Fits s.v4 (length (head s.v4 frames)) (length s.body)

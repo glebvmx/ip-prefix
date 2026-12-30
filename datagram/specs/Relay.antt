@@ -1,0 +1,248 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, suc, ◌≤◌, ◌<◌, ◌+◌, ◌-◌, bit_or, bit_and
+from native.Bits use bit_or_assoc, bit_or_self, bit_and-bit_or_distrib_right, bit_and-bit_or_self, bit_and_self, bit_or_comm, bit_and_comm
+from native.Bool use eqb
+from native.List use length, length-set, set, take, get_or-set-ne, get_or-take
+from std.Path use ◌≡◌, ap, sym, refl, ◌∙◌, subst
+from std.List use List, [], ◌∷◌, Permᴰ
+use std.List.Permᴰ
+from std.Bool use Bool, true, false, cond, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from Rattle.rattler_packet.specs use Eligible, ipv4, changed, Recomputed
+from Rattle.rattler_datagram.specs.Wire use Bytes, mask, byte, restore, adjusted, wire
+from Rattle.rattler_datagram.specs.Read use Readable, desc, size4
+from Rattle.rattler_datagram.specs.ReadHop use forwarded, controls
+from Rattle.rattler_datagram.specs.Whole use whole
+from Rattle.rattler_datagram.specs.Hop use
+    edit, paint, notify, marked_code, Preserved, sent, stable, prefix
+from Rattle.rattler_datagram.specs.Order use span, spans
+from Rattle.rattler_fragments.specs use Partition, ValidAll, multiplicity, hits, permute
+from Rattle.rattler_datagram.specs.Delivery use
+    Plan, Journey, InputFrame, Frame, family, ip, code, expected, arrived, Fits, marked,
+    Incoming, Arrivals, Inputs, Deliverable, segments, part_span
+
+-- The output y is fixed by forward.bytes and a possible CE mark.
+-- The protocol allows marking ECT traffic, never Not-ECT.
+pub record Hop (v4 : Bool) (x y : Bytes) : Type 0 where
+    pub accepted : Eligible x
+    pub check : v4 ≡ true → Recomputed x (changed x)
+    pub ce : Bool
+    pub permitted : ce ≡ true → code v4 x ≡ 0 → ⊥
+    pub bytes : y ≡ notify v4 ce (changed x)
+
+abbrev pub Flight : Bool → List Bytes → List Bytes → Type 0
+Flight v4 [] [] = Unit {0}
+Flight v4 [] (_ ∷ _) = ⊥
+Flight v4 (_ ∷ _) [] = ⊥
+Flight v4 (x ∷ xs) (y ∷ ys) = Hop v4 x y × Flight v4 xs ys
+
+bounds : (v4 : Bool) (x : Bytes) → Readable v4 x
+    → (12 ≤ length x) × (v4 ≡ true → 12 ≤ size4 x)
+bounds true x valid = grind_qf
+bounds false x valid = grind_qf
+
+kept : (v4 : Bool) (x y : Bytes) (hop : Hop v4 x y) → Readable v4 x
+    → Preserved v4 x y hop.ce (byte y 10) (byte y 11)
+kept v4 x y hop good =
+    let size = bounds v4 x good in
+    let eq : y ≡ edit v4 hop.ce (byte y 10) (byte y 11) x =
+        rw hop.bytes (sent v4 hop.ce x size.0 (controls v4 x good).0) in
+    subst (λ z. Preserved v4 x z hop.ce (byte y 10) (byte y 11)) (sym eq)
+        (stable v4 hop.ce (byte y 10) (byte y 11) x size.0 size.1)
+
+abbrev pub target : Plan → Bytes → Bool → Journey
+target p h ce = record {
+    plan = record { key = p.key; header = h; body = p.body; ecn = p.ecn };
+    read = desc (family p); ce = ce
+}
+
+traffic : (v4 on : Bool) (x y : Bytes)
+    → byte y 1 ≡ paint v4 on (byte x 1)
+    → (on ≡ true → code v4 x ≡ 0 → ⊥)
+    → (eqb (code v4 y) 0 ≡ eqb (code v4 x) 0)
+       × (on ≡ true → code v4 y ≡ mask v4)
+traffic v4 false x y eq valid = grind_qf
+traffic v4 true x y eq valid =
+    let marked : code v4 y ≡ mask v4 = rw eq (marked_code v4 (byte x 1)) in
+    grind only (marked, valid refl)
+
+one : (p : Plan) (x y h : Bytes) (ce : Bool) (hop : Hop (family p) x y)
+    → Frame p x → ((desc (family p) x).offset ≡ 0 →
+         edit (family p) hop.ce (byte y 10) (byte y 11) p.header ≡ h)
+    → InputFrame (target p h ce) y × (span (family p) y ≡ span (family p) x)
+one p x y h ce hop frame head =
+    let v4 = family p in
+    let k = kept v4 x y hop frame.valid in
+    let tc = traffic v4 hop.ce x y k.tc hop.permitted in
+    (record {
+        valid = inl (rw hop.bytes (forwarded v4 hop.ce x frame.valid (controls v4 x frame.valid).0 hop.check), refl); owner = k.key ∙ frame.owner;
+        content = grind only (k.payload, k.offset, frame.content);
+        compatible = tc.0 ∙ ap (λ n. eqb n 0) frame.ecn;
+        header = λ off. k.header ∙ ap (edit v4 hop.ce (byte y 10) (byte y 11))
+           (frame.header (sym k.offset ∙ off)) ∙ head (sym k.offset ∙ off)
+    }, grind only (k.offset, k.payload, k.more))
+
+-- Once the zero-offset fragment has contributed, multiplicity zero
+-- prevents any subsequent frame from changing the selected header.
+tails : (p : Plan) (h : Bytes) (ce : Bool) (xs ys : List Bytes)
+    → Inputs p xs → Flight (family p) xs ys
+    → ValidAll (length p.body) (spans (family p) xs)
+    → multiplicity 0 (spans (family p) xs) ≡ 0
+    → Incoming (target p h ce) ys × (spans (family p) ys ≡ spans (family p) xs)
+       × (length ys ≡ length xs)
+tails p h ce [] [] _ _ _ _ = (tt, refl, refl)
+tails p h ce [] (_ ∷ _) _ bad _ _ = absurd bad
+tails p h ce (_ ∷ _) [] _ bad _ _ = absurd bad
+tails p h ce (x ∷ xs) (y ∷ ys) inputs moves valid none =
+    let rest = tails p h ce xs ys inputs.1 moves.1 valid.1 (omega only none) in
+    let pair = one p x y h ce moves.0 inputs.0 (λ off. absurd (grind only (none, off, valid.0.0))) in
+    ((pair.0, rest.0), grind only (pair.1, rest.1), ap suc rest.2)
+
+abbrev pub trajectory : (p : Plan) (x y : Bytes) (ys : List Bytes) → Hop (family p) x y → Journey
+trajectory p x y ys hop = target p
+    (edit (family p) hop.ce (byte y 10) (byte y 11) p.header)
+    (marked (family p) (y ∷ ys))
+
+edit_size : (v4 on : Bool) (hi lo : ℕ) (h : Bytes) → length (edit v4 on hi lo h) ≡ length h
+edit_size true on hi lo h = grind only (length-set (set (set (set h 1 (paint true on (byte h 1)))
+        8 (byte h 8 - 1)) 10 hi) 11 lo, length-set (set (set h 1 (paint true on (byte h 1)))
+        8 (byte h 8 - 1)) 10 hi, length-set (set h 1 (paint true on (byte h 1))) 8 (byte h 8 - 1),
+        length-set h 1 (paint true on (byte h 1)))
+edit_size false on hi lo h = length-set (set h 1 (paint false on (byte h 1))) 7 (byte h 7 - 1)
+    ∙ length-set h 1 (paint false on (byte h 1))
+
+pub routed : (p : Plan) (x y : Bytes) (xs ys : List Bytes)
+    (hop : Hop (family p) x y) → Flight (family p) xs ys
+    → Deliverable p (x ∷ xs) → (desc (family p) x).offset ≡ 0
+    → Arrivals (trajectory p x y ys hop) (y ∷ ys)
+routed p x y xs ys hop moves d initial =
+    let v4 = family p in
+    let h = edit v4 hop.ce (byte y 10) (byte y 11) p.header in
+    let ce = marked v4 (y ∷ ys) in
+    let size = edit_size v4 hop.ce (byte y 10) (byte y 11) p.header in
+    let rest = tails p h ce xs ys d.inputs.1 moves d.cover.0.1
+        (grind only (d.cover.1 0 d.positive, d.cover.0.0.0, initial)) in
+    let first = one p x y h ce hop d.inputs.0 (λ _. refl) in
+    let same : spans v4 (y ∷ ys) ≡ spans v4 (x ∷ xs) = grind only (first.1, rest.1) in
+    record {
+        bound = omega only (d.bound, rest.2); positive = d.positive;
+        fits = rw size d.fits; inputs = (first.0, rest.0);
+        cover = subst (Partition (length p.body)) (sym same) d.cover; congestion = refl
+    }
+
+
+-- This transport also applies to the variable-offset IPv6 decoder.
+pub reorder : (j : Journey) {a b : List Bytes} → Permᴰ a b → Arrivals j a → Arrivals j b
+reorder j {a = a} {b = b} order input =
+    let transported = move a b order input.inputs in
+    record {
+        bound = omega only (input.bound, transported.1); positive = input.positive;
+        fits = input.fits; inputs = transported.0;
+        cover = permute (length j.plan.body) transported.2 input.cover;
+        congestion = transported.3 ∙ input.congestion
+    }
+    where
+      move : (xs ys : List Bytes) → Permᴰ xs ys → Incoming j xs →
+          Incoming j ys × (length ys ≡ length xs) × Permᴰ (segments j xs) (segments j ys)
+            × (marked (ip j) ys ≡ marked (ip j) xs)
+      move _ _ Permᴰ.nil _ = (tt, refl, Permᴰ.nil, refl)
+      move _ _ (Permᴰ.cons eq rest) data_in =
+          let next = move _ _ rest data_in.1 in
+          ((subst (InputFrame j) eq data_in.0, next.0), ap suc next.1,
+           Permᴰ.cons (ap (part_span j) eq) next.2, grind only (eq, next.3))
+      move _ _ (Permᴰ.swap x y) data_in =
+          ((subst (InputFrame j) y data_in.1.0, (subst (InputFrame j) x data_in.0, data_in.1.1)),
+           refl, Permᴰ.swap (ap (part_span j) x) (ap (part_span j) y), grind only (x, y))
+      move _ _ (Permᴰ.trans one two) data_in =
+          let first = move _ _ one data_in in
+          let last = move _ _ two first.0 in
+          (last.0, last.1 ∙ first.1, Permᴰ.trans first.2 last.2, last.3 ∙ first.3)
+
+abbrev combined : Bool → Bool → Bytes → Bytes
+combined v4 ce h = cond ce (set h 1 (bit_or (byte h 1) (mask v4))) h
+
+-- The offset-zero fragment may itself already have been marked.
+-- Applying the union of all CE signals overwrites exactly the ECN bits.
+merge : (v4 on ce : Bool) (hi lo : ℕ) (h : Bytes) → 12 ≤ length h → (on ≡ true → ce ≡ true)
+    → combined v4 ce (edit v4 on hi lo h) ≡ edit v4 ce hi lo h
+merge v4 false false hi lo h _ _ = refl
+merge v4 true false hi lo h _ impossible = absurd (grind only (impossible refl))
+merge v4 on true hi lo h fit _ =
+    prefix {P = λ x. combined v4 true (edit v4 on hi lo x) ≡ edit v4 true hi lo x} h fit
+    λ a b c d e f g i k l m n tail.
+       let same : bit_or (paint v4 on b) (mask v4) ≡ bit_or b (mask v4) =
+           grind only (bit_or_assoc b (mask v4) (mask v4), bit_or_self (mask v4)) in
+       run v4 on hi lo a b c d e f g i k l m n tail same
+    where
+      run : (v s : Bool) (hi lo a b c d e f g h i j k l : ℕ) (t : Bytes)
+          → bit_or (paint v s b) (mask v) ≡ bit_or b (mask v)
+          → let x = a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ i ∷ j ∷ k ∷ l ∷ t in
+               combined v true (edit v s hi lo x) ≡ edit v true hi lo x
+      run true s hi lo a b c d e f g h i j k l t eq =
+          ap (λ tc. a ∷ tc ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ (i - 1) ∷ j ∷ hi ∷ lo ∷ t) eq
+      run false s hi lo a b c d e f g h i j k l t eq =
+          ap (λ tc. a ∷ tc ∷ c ∷ d ∷ e ∷ f ∷ g ∷ (h - 1) ∷ i ∷ j ∷ k ∷ l ∷ t) eq
+
+
+abbrev pub baseline : Plan → Bytes
+baseline p = wire p.header p.body (family p)
+
+-- The comparison uses the reassembled, unforwarded datagram. Its
+-- IPv4 ID is the sender's assigned ID, which may replace an old ID.
+-- The caller supplies the established packet.forward contracts for
+-- the whole packet and each fragment. No condition on the slot,
+-- decoded output or order of arrival is needed.
+pub relay : (p : Plan) (x y : Bytes) (xs ys batch : List Bytes)
+    (hop : Hop (family p) x y) → Flight (family p) xs ys
+    → Deliverable p (x ∷ xs) → (desc (family p) x).offset ≡ 0
+    → Permᴰ (y ∷ ys) batch
+    → Eligible (baseline p) → ipv4 (baseline p) ≡ family p
+    → (family p ≡ true → Recomputed (baseline p) (changed (baseline p)))
+    → let j = trajectory p x y ys hop in
+         Arrivals j batch × (arrived j ≡ notify (family p) (marked (family p) batch) (changed (baseline p)))
+relay p x y xs ys batch hop moves d initial order eligible version check =
+    let v4 = family p in
+    let ce = marked v4 (y ∷ ys) in
+    let a = reorder (trajectory p x y ys hop) order (routed p x y xs ys hop moves d initial) in
+    let k = kept v4 x y hop d.inputs.0.valid in
+    let tc = traffic v4 hop.ce x y k.tc hop.permitted in
+    let included : hop.ce ≡ true → ce ≡ true = λ yes. grind only (tc.1 yes) in
+    let lower : 12 ≤ length p.header = grind only d.fits in
+    let merged = merge v4 hop.ce ce (byte y 10) (byte y 11) p.header lower included in
+    let equal = whole v4 ce (byte y 10) (byte y 11) p.header p.body d.fits version check in
+    (a, ap (λ h. wire h p.body v4) merged ∙ equal
+        ∙ ap (λ mark. notify v4 mark (changed (baseline p))) (sym a.congestion))
+
+
+-- CE may already have been present at the source. Re-applying a
+-- fully set mask is the identity, including the other traffic bits.
+already : (b m : ℕ) → bit_and b m ≡ m → bit_or b m ≡ b
+already b m marked =
+    ap (bit_or b) (sym marked)
+    ∙ ap (λ x. bit_or x (bit_and b m)) (sym (bit_and_self b))
+    ∙ ap (bit_or (bit_and b b)) (bit_and_comm b m)
+    ∙ sym (bit_and-bit_or_distrib_right b m b)
+    ∙ bit_and_comm (bit_or b m) b ∙ bit_and-bit_or_self b m
+
+restored_code : (v4 : Bool) (x : Bytes) → Readable v4 x
+    → byte (restore v4 (desc v4 x)) 1 ≡ byte x 1
+restored_code false x _ = get_or-set-ne (take 40 x) 6 1 (byte x 40) 0 omega ∙ get_or-take 40 x 1 0 omega
+restored_code true x good = get_or-set-ne (set (take (size4 x) x) 6 0) 7 1 0 0 omega
+    ∙ get_or-set-ne (take (size4 x) x) 6 1 0 0 omega
+    ∙ get_or-take (size4 x) x 1 0 (omega only good.0.0)
+
+unchanged : (v4 ce : Bool) (h : Bytes)
+    → (ce ≡ true → code v4 h ≡ mask v4) → combined v4 ce h ≡ h
+unchanged _ false _ _ = refl
+unchanged _ true [] _ = refl
+unchanged _ true (_ ∷ []) _ = refl
+unchanged v4 true (a ∷ b ∷ rest) positive = ap (λ n. a ∷ n ∷ rest) (already b (mask v4) (positive refl))
+
+pub original : (p : Plan) (x : Bytes) → Frame p x → (desc (family p) x).offset ≡ 0
+    → expected p ≡ baseline p
+original p x frame initial =
+    let v4 = family p in
+    let code_eq : code v4 p.header ≡ p.ecn =
+        rw (← frame.header initial, restored_code v4 x frame.valid) frame.ecn in
+    ap (λ h. wire h p.body v4)
+        (unchanged v4 (eqb p.ecn (mask v4)) p.header (grind only code_eq))

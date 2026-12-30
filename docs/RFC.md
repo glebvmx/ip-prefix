@@ -1,4 +1,4 @@
-# RFC coverage in 0.4.0
+# RFC coverage in 0.5.0
 
 Coverage includes address, prefix and packet operations. Each row states what
 can be checked today. [Proof inventory](../PROOFS.md) · [Test cases](../oracle/differential_test.go)
@@ -36,9 +36,56 @@ broadcast operation in this API.
 | [RFC 3828 §3](https://www.rfc-editor.org/rfc/rfc3828.html#section-3), [RFC 9260 §3.1](https://www.rfc-editor.org/rfc/rfc9260.html#section-3.1), [RFC 4340 §5](https://www.rfc-editor.org/rfc/rfc4340.html#section-5) | Besides TCP, UDP and ICMPv6, both IPv6 paths enforce 8 bytes for UDP-Lite, 12 bytes for the SCTP common header, and the DCCP type, X bit and Data Offset bounds | No validation of SCTP chunks, transport checksums, DCCP option contents or endpoint state. |
 | [RFC 3168 §5.3](https://www.rfc-editor.org/rfc/rfc3168.html#section-5.3) | Batch reassembly retains CE from any fragment and rejects a mixture of Not-ECT and ECN-capable fragments | Without CE, mixed ECT(0) and ECT(1) retain the codepoint at offset zero. The payload-only slot leaves header processing to its caller. |
 
-The [forwarding proof](../packet/README.md) covers the complete
-one-hop byte change. The [arrival order proof](../datagram/README.md#when-delivery-is-guaranteed)
-assumes unchanged frames in a restricted wire profile. Transport-specific
-first-fragment checks and multi-header IPv6 delivery have differential
-tests. The packet modules provide building blocks. These rows do not certify a
-complete forwarding implementation or a deployed router.
+## What AnTT proves about fragments
+
+**IPv6 traversal and header lengths.** [`Walks`](../packet/specs/Walk.antt)
+characterizes success of `walk` on IPv6 at the supplied limit and determines the
+protocol, remaining bytes, extension count and noninitial flag. Traversal
+checks extension lengths, option TLV boundaries, Hop-by-Hop placement
+and Fragment uniqueness. It stops immediately after a noninitial Fragment
+header. The [`UpperOK` contract](../datagram/specs/Upper.antt) requires
+8 bytes for UDP, ICMPv6 or UDP-Lite and 12 for SCTP. For TCP and DCCP
+it requires the entire header indicated by Data Offset. The minimum
+is 20 bytes for TCP and depends on the type and X bit for DCCP.
+Any prefix retaining at least the size returned by `upper_size` still
+passes these checks. Opaque protocols have no minimum in this model.
+
+**Batch delivery.** [`Arrivals`](../datagram/specs/Delivery.antt) suffices
+for `reassemble` to return exact bytes in any order. It requires at most
+8,192 admitted fragments with one key, compatible ECN, a complete
+nonoverlapping partition of a nonempty body and a result that fits the IP
+length fields. The offset-zero fragment supplies the restored header.
+The result incorporates CE from any fragment, final lengths and the IPv4
+checksum where applicable.
+
+For IPv6, [`Extended`](../datagram/specs/Extended.antt) locates Fragment
+through the preceding Next Header fields and checks the chain up to the
+receiver limit of eight extensions. [`ChainWitness`](../datagram/proofs/ChainWitness.antt)
+proves both arrival orders for a concrete pair with Hop-by-Hop, Routing,
+Fragment at byte 56, Destination Options and UDP. It specifies all 73
+reassembled bytes with and without CE on the final fragment.
+
+**One forwarded hop.** [Source admission](../datagram/specs/Admission.antt)
+derives the receiver conditions from a successful split for IPv4 including
+options and for IPv6 whose base Next Header is terminal to `walk`.
+The [end-to-end theorem](../datagram/specs/EndToEnd.antt) uses the
+[forwarding contracts](../packet/README.md) for every fragment and the
+unforwarded reassembly of the same family. Given one successful hop on
+each, [permitted external CE marks](../datagram/specs/Relay.antt) and
+delivery of each fragment exactly once, the resulting bytes equal one
+hop on that whole datagram with CE if any arrival carries CE. The whole
+IPv4 datagram uses the assigned ID. This theorem excludes IPv6 sources
+whose base Next Header names an extension traversed by `walk`.
+Queue policy and the external marker remain outside the library.
+
+## Differential evidence
+
+The [Go relay suite](../oracle/relay_test.go) feeds actual sender output
+through the packet driver and applies CE in Go. It compares all 24 orders
+of four fragments across nine cases, including six IPv6 chains with
+Hop-by-Hop before Fragment and Destination Options after it. It exercises
+all four ECN values, expiry, marks on any subset of ECT fragments,
+inconsistent Not-ECT mixtures and an MTU one byte below the first-header
+boundary. These cases test the combined path for longer IPv6 chains.
+Deployment, routing decisions and transport semantics remain outside
+this evidence.

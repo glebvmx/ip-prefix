@@ -49,7 +49,7 @@ Read the [scope and assumptions](PROOFS.md) and [artifact hashes](ci/stand/proof
 With Go 1.27.5 run `ci/public`. For Rattler, the independent Go differential
 suite and fuzzing, follow [stand verification](ci/README.md).
 
-## Packets and indexed routes in 0.4.0
+## Packets and indexed routes in 0.5.0
 
 AnTT checks [header construction and forwarding](packet/README.md).
 A successful hop decrements TTL or Hop Limit and leaves all other bytes
@@ -57,11 +57,13 @@ intact except the IPv4 checksum. The incremental update matches a full
 recalculation including options. Failure leaves the entire packet intact.
 
 For every successful [batch assembly](datagram/README.md), each payload
-byte comes from exactly one input fragment. The new [delivery theorem](datagram/README.md#when-delivery-is-guaranteed)
-also guarantees success in any arrival order under explicit framing and
-size conditions. IPv4 covers copied options and the caller's ID. IPv6
-covers a Fragment directly after the base header with an opaque terminal
-protocol. Longer chains and transport-specific checks have wire tests.
+byte comes from exactly one input fragment. The [delivery theorem](datagram/README.md#when-delivery-is-guaranteed)
+now derives admission from a successful split for IPv4 and for IPv6 with
+a terminal protocol immediately after the base header. Deliver all frames
+exactly once in any order. After a successful hop, the result equals
+forwarding the restored packet with the assigned ID and any permitted
+CE marks combined. For longer IPv6 chains a separate theorem guarantees
+reassembly under explicit conditions on the received bytes.
 
 The [packet paths](examples/src/main.rt) build IPv4 and IPv6 datagrams,
 fragment at the source, look up each destination, forward one hop and
@@ -84,7 +86,9 @@ on the same million-row fixtures measured 2.17–2.25 s for Rattler.
 The experimental Go model projects a 2.57–2.59% space saving from node
 packing. In [paired Go measurements](benchmarks/latency/README.md),
 packing slowed lookup in 255 of 256 pairs. The library retains the
-verified index.
+verified index. A [follow-up Go study](benchmarks/guarded/README.md)
+tested the skipped bit before descending. At one million prefixes this
+beat the plain model in 44 of 48 rounds. Results varied by distribution.
 
 [Method and Go comparison](benchmarks/README.md) · [Results](benchmarks/results/summary.csv)
 · [Roadmap](ROADMAP.md) · [Apache License 2.0](LICENSE) · [Notices](NOTICE)

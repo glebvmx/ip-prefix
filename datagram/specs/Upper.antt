@@ -1,0 +1,44 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌≤◌, ◌/◌, ◌*◌, bit_and
+from std.Path use ◌≡◌
+from std.Logic use ◌⊎◌
+pub from native.List use take
+from native.List use length, get_or-take, length-take_of_le
+from Rattle.rattler_datagram.specs.Wire use Bytes, byte
+
+-- Data Offset includes the DCCP type-specific fields and options.
+abbrev pub Dccp : ℕ → ℕ → ℕ → Type 0
+Dccp kind x size =
+    ((x ≡ 0) × (((kind ≡ 2) × (12 ≤ size))
+            ⊎ (((kind ≡ 3) ⊎ (kind ≡ 4)) × (16 ≤ size))))
+    ⊎ ((x ≡ 0 → ⊥) × (((kind ≡ 2) × (16 ≤ size))
+       ⊎ ((kind ≡ 0) × (20 ≤ size))
+       ⊎ (((kind ≡ 1) ⊎ (kind ≡ 7)) × (28 ≤ size))
+       ⊎ (((kind ≡ 3) ⊎ (kind ≡ 4) ⊎ (kind ≡ 5) ⊎ (kind ≡ 6) ⊎ (kind ≡ 8) ⊎ (kind ≡ 9)) × (24 ≤ size))))
+
+abbrev pub HeaderFits : ℕ → Bytes → ℕ → Type 0
+HeaderFits proto bytes size =
+    let tcp = byte bytes 12 / 16 * 4 in
+    let dccp = byte bytes 4 * 4 in
+    let tag = byte bytes 8 in
+    (proto ≡ 6 → (20 ≤ tcp) × (tcp ≤ size))
+    × ((proto ≡ 17) ⊎ (proto ≡ 58) ⊎ (proto ≡ 136) → 8 ≤ size)
+    × (proto ≡ 132 → 12 ≤ size)
+    × (proto ≡ 33 → (12 ≤ size) × (dccp ≤ size)
+                 × Dccp (bit_and (tag / 2) 15) (bit_and tag 1) dccp)
+
+abbrev pub UpperOK : ℕ → Bytes → Type 0
+UpperOK proto bytes = HeaderFits proto bytes (length bytes)
+
+-- A prefix covering the computed minimum retains all inspected fields.
+pub upper_prefix : (proto : ℕ) (xs : Bytes) (n k : ℕ)
+    → HeaderFits proto xs n → n ≤ k → k ≤ length xs → UpperOK proto (take k xs)
+upper_prefix proto xs n k valid enough fits =
+    let size = length-take_of_le k xs fits in
+    ((λ tcp. grind only (size, enough, valid.0 tcp,
+        get_or-take k xs 12 0 (omega only (enough, valid.0 tcp)))),
+     (λ proto8. omega only (size, enough, valid.1 proto8)),
+     (λ sctp. omega only (size, enough, valid.2 sctp)),
+     (λ dccp. grind only (size, enough, valid.3 dccp,
+        get_or-take k xs 4 0 (omega only (enough, valid.3 dccp)),
+        get_or-take k xs 8 0 (omega only (enough, valid.3 dccp)))))

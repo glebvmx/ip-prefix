@@ -1,0 +1,79 @@
+-- SPDX-License-Identifier: Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod Walk ⦃this_target : ThisTarget⦄ where
+use Rattle.rattler_packet.crate.needs as goals
+from native.List use get_elem?-eq-get_or, length-drop, get_or-append
+from Rattle.core.specs.Lemmas.Auto use auto
+from std.Logic use inl, inr
+from Rattle.rattler_packet.specs use skip6, first_link, advance, done6, partial6
+from std.Bool use true, false
+from Prim.Native.Nat use ◌+◌
+
+pub extension-returns-then-n-ne0-clause-accepts_link {𝓁} :
+    goals.extension-returns-then-n-ne0-clause-accepts_link-goal {𝓁}
+extension-returns-then-n-ne0-clause-accepts_link h e err next hdr rest link =
+    grind_qf (get_elem?-eq-get_or h.args.data.now 0 {n = 1} grind_qf)
+
+pub extension-returns-clause-link {𝓁} : goals.extension-returns-clause-link-goal {𝓁}
+extension-returns-clause-link h e ok =
+    grind (auto, get_elem?-eq-get_or h.args.data.now 0 {n = 0} grind_qf,
+           get_elem?-eq-get_or h.args.data.now 0 {n = 1} grind_qf)
+
+pub validate_tlvs-returns-else-get {𝓁} : goals.validate_tlvs-returns-else-get-goal {𝓁}
+validate_tlvs-returns-else-get h =
+    let p = h.in-Some-split_first.field-0 in
+    grind_qf (skip6 p.0.now p.1.now)
+
+pub validate_tlvs-loop-bytes-preserved {𝓁} : goals.validate_tlvs-loop-bytes-preserved-goal {𝓁}
+validate_tlvs-loop-bytes-preserved h =
+    elim h.if-kind-eq0.branch [
+       inl pad ↦ grind_qf
+     | inr tlv ↦
+         let p = tlv.in-Some-split_first.field-0 in
+         grind_qf (skip6 p.0.now p.1.now, length-drop p.0.now p.1.now)
+    ]
+
+pub walk-returns-in_err-extension-clause-accepts_route {𝓁} :
+    goals.walk-returns-in_err-extension-clause-accepts_route-goal {𝓁}
+walk-returns-in_err-extension-clause-accepts_route h e err v6 last suffix partial used path =
+    let tail = (h.loop-protocol.invariant.1 last suffix partial used).0 path in
+    elim (first_link tail) [
+       inl stop ↦ grind
+     | inr step ↦ h.extension.ensures.accepts_link h.in_err-extension.field-0
+          h.in_err-extension.is step.0 step.1 step.2 step.3
+    ]
+
+pub walk-returns-else-extension-clause-route {𝓁} :
+    goals.walk-returns-else-extension-clause-route-goal {𝓁}
+walk-returns-else-extension-clause-route h u ok =
+    let now = h.loop-protocol in
+    let path = (now.invariant.1 now.protocol now.data.now false now.count).1
+        (done6 grind now.invariant.0.0) in
+    grind_qf path
+
+pub walk-returns-then-flags-ne0-clause-route {𝓁} :
+    goals.walk-returns-then-flags-ne0-clause-route-goal {𝓁}
+walk-returns-then-flags-ne0-clause-route h u ok =
+    let now = h.loop-protocol in
+    let e = h.in-Some.field-0 in
+    let hdr = e.bytes.now in
+    let part = partial6 {xs = now.data.now} {limit = h.args.limit} {count = now.count}
+         {seen = now.fragmented} {next = e.next} {hdr = hdr} {rest = e.rest.now}
+         grind (grind (get_elem?-eq-get_or hdr 0 {n = 2} grind_qf,
+                       get_elem?-eq-get_or hdr 0 {n = 3} grind_qf))
+         (grind (get_elem?-eq-get_or hdr 0 {n = 2} grind_qf,
+                 get_elem?-eq-get_or hdr 0 {n = 3} grind_qf)) in
+    let path = (now.invariant.1 e.next e.rest.now true (now.count + 1)).1 (grind part) in
+    grind_qf path
+
+pub walk-loop-protocol-preserved {𝓁} : goals.walk-loop-protocol-preserved-goal {𝓁}
+walk-loop-protocol-preserved h =
+    let now = h.loop-protocol in
+    let e = h.in-Some.field-0 in
+    let hdr = e.bytes.now in
+    let a = get_elem?-eq-get_or hdr 0 {n = 2} grind in
+    let b = get_elem?-eq-get_or hdr 0 {n = 3} grind in
+    let next = advance now.invariant.1 (h.extension.ensures.link e grind_qf)
+                (grind (a, b)) (grind (a, b)) in
+    (grind (auto, a, b, get_or-append hdr e.rest.now 0 2 grind, get_or-append hdr e.rest.now 0 3 grind),
+     λ last suffix partial used. grind (next last suffix partial used))
