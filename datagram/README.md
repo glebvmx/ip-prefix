@@ -132,9 +132,11 @@ source and MTU, network delivery, ID uniqueness or transport semantics.
 and 59,520 incomplete, duplicate or substituted batches. The [hop
 matrix](../oracle/relay_test.go) compares the compiled sender, forwarder
 and receiver with independent Go bytes. Nine fixtures cover five hop
-counts and four ECN values. All 24 orders of four frames are exercised
+counts and four ECN values. In each of the 180 cases the driver
+reassembles the untouched sender output and forwards the restored
+datagram as a baseline, including expiry. All 24 orders of four frames are exercised
 on live paths, including every CE subset for both ECT codepoints.
-The matrix covers 22,032 successful assemblies, 27,216 inconsistent ECN
+For the forwarded fragments the matrix covers 22,032 successful assemblies, 27,216 inconsistent ECN
 rejections and 12 short-first-header rejections at the receiver.
 [Other tests](../oracle/fragment_test.go) cover maximum batches,
 conflicting keys and [upper-layer bounds](../docs/RFC.md).

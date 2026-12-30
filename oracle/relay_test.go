@@ -52,8 +52,8 @@ func relayForward(t *testing.T, d driver, p []byte) []byte {
 	return relayReply(t, d, opForward, p, want)
 }
 
-// Forward the sender's actual fragments. Compare with forwarding the
-// original whole datagram and then applying the assigned IPv4 ID.
+// Use the same sender bytes on both paths. Forward the reassembled packet
+// as the baseline and also check the original packet after ID assignment.
 func relayPath(t *testing.T, d driver, tc fragmentCase, payload []byte, hops, code byte) ([]byte, [4][]byte) {
 	t.Helper()
 	in, out, pieces := tc.referencePayload(payload)
@@ -68,6 +68,9 @@ func relayPath(t *testing.T, d driver, tc fragmentCase, payload []byte, hops, co
 		relayHeader(p, hops, code)
 	}
 	raw := relayReply(t, d, opFragment, fragmentRequest(tc.mtu, tc.id, in), fragmentFrames(pieces...))
+	relayHeader(out, hops, code)
+	restored := relayReply(t, d, opReassemble, raw, out)
+	baseline := relayForward(t, d, restored)
 	var forwarded [4][]byte
 	for i := range forwarded {
 		n := binary.BigEndian.Uint32(raw)
@@ -85,7 +88,10 @@ func relayPath(t *testing.T, d driver, tc fragmentCase, payload []byte, hops, co
 			t.Fatal("forwarded datagram differs from Go after ID assignment")
 		}
 	}
-	return whole, forwarded
+	if !bytes.Equal(whole, baseline) {
+		t.Fatal("forwarding the restored batch differs from forwarding the original with the assigned ID")
+	}
+	return baseline, forwarded
 }
 
 // Apply network marks after the hop, including to noninitial fragments.
