@@ -125,3 +125,9 @@ on 32 synthetic tables of up to one million prefixes. It checks the
 original winning index against linear search, records candidate counts
 and measures warm lookups across four route distributions. The published
 Rattler index and its proof of equivalence are unchanged.
+
+## Packet path
+
+The [IPv6 relay measurements](relay/README.md) cover native fragmentation,
+one hop, external CE marking and reassembly for zero, four and seven
+extension headers. The packet timer excludes route lookup.

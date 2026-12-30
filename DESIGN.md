@@ -128,9 +128,15 @@ frames is an error. These checks use the same slot for both families.
 datagram as its baseline. This accounts for a fresh IPv4 ID. The
 [network model](datagram/specs/Hop.antt) can mark any ECN-capable
 fragment after forwarding and recompute its IPv4 checksum. The library
-leaves this marking decision to the caller. The theorem covers IPv4
-and direct-terminal IPv6. For other IPv6 chains the received-byte
-theorem and [differential tests](oracle/relay_test.go) apply.
+leaves this marking decision to the caller. For [IPv6](datagram/specs/IPv6.antt)
+the sender records the walk and the position of its last repeated
+header in the proof of a successful split. The receiver can replay
+the repeated prefix for every fragment. On the first fragment it also
+sees the suffix and the required upper-layer bytes. Inserting Fragment
+uses one extra step of the eight-step receive budget. Forwarding changes
+Hop Limit and a queue may change ECN. Both fields lie outside the chain
+and leave its traversal intact. The source Hop Limit alone determines
+whether every fragment advances or every fragment expires.
 
 ## Indexed lookup
 

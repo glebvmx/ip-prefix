@@ -56,7 +56,7 @@ target p h ce = record {
     read = desc (family p); ce = ce
 }
 
-traffic : (v4 on : Bool) (x y : Bytes)
+pub traffic : (v4 on : Bool) (x y : Bytes)
     → byte y 1 ≡ paint v4 on (byte x 1)
     → (on ≡ true → code v4 x ≡ 0 → ⊥)
     → (eqb (code v4 y) 0 ≡ eqb (code v4 x) 0)
@@ -103,7 +103,7 @@ trajectory p x y ys hop = target p
     (edit (family p) hop.ce (byte y 10) (byte y 11) p.header)
     (marked (family p) (y ∷ ys))
 
-edit_size : (v4 on : Bool) (hi lo : ℕ) (h : Bytes) → length (edit v4 on hi lo h) ≡ length h
+pub edit_size : (v4 on : Bool) (hi lo : ℕ) (h : Bytes) → length (edit v4 on hi lo h) ≡ length h
 edit_size true on hi lo h = grind only (length-set (set (set (set h 1 (paint true on (byte h 1)))
         8 (byte h 8 - 1)) 10 hi) 11 lo, length-set (set (set h 1 (paint true on (byte h 1)))
         8 (byte h 8 - 1)) 10 hi, length-set (set h 1 (paint true on (byte h 1))) 8 (byte h 8 - 1),
@@ -231,7 +231,7 @@ restored_code true x good = get_or-set-ne (set (take (size4 x) x) 6 0) 7 1 0 0 o
     ∙ get_or-set-ne (take (size4 x) x) 6 1 0 0 omega
     ∙ get_or-take (size4 x) x 1 0 (omega only good.0.0)
 
-unchanged : (v4 ce : Bool) (h : Bytes)
+pub unchanged : (v4 ce : Bool) (h : Bytes)
     → (ce ≡ true → code v4 h ≡ mask v4) → combined v4 ce h ≡ h
 unchanged _ false _ _ = refl
 unchanged _ true [] _ = refl

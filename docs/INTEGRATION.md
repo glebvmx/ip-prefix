@@ -12,14 +12,14 @@ Set `RATTLE_ROOT` to its `rattle` module directory containing `MODULE.bazel`
 and `build/rattle`. The module name is `rattle` and the IP library module
 name is `rattler_ip`.
 
-Obtain the `rattler_ip-0.5.0.tar.gz` release asset and set
+Obtain the `rattler_ip-0.6.0.tar.gz` release asset and set
 `RELEASE_SHA256` to its trusted 64-digit hexadecimal SHA-256. In the
 directory containing the archive, verify the bytes and print a Bazel
 integrity string.
 
 ```bash
 set -euo pipefail
-archive=rattler_ip-0.5.0.tar.gz
+archive=rattler_ip-0.6.0.tar.gz
 printf '%s  %s\n' "${RELEASE_SHA256:?}" "$archive" | sha256sum --strict -c -
 printf 'sha256-%s\n' "$(openssl dgst -sha256 -binary "$archive" | openssl base64 -A)"
 ```
@@ -30,11 +30,11 @@ the entire integrity value with the string printed above.
 
 ```starlark
 bazel_dep(name = "rattle")
-bazel_dep(name = "rattler_ip", version = "0.5.0")
+bazel_dep(name = "rattler_ip", version = "0.6.0")
 archive_override(
     module_name = "rattler_ip",
-    urls = ["file:///absolute/path/rattler_ip-0.5.0.tar.gz"],
-    strip_prefix = "rattler_ip-0.5.0",
+    urls = ["file:///absolute/path/rattler_ip-0.6.0.tar.gz"],
+    strip_prefix = "rattler_ip-0.6.0",
     integrity = "sha256-REPLACE_WITH_BASE64_DIGEST",
 )
 ```
@@ -158,11 +158,13 @@ owns policy precedence, default decisions and installation.
 
 ## 6 and 7. IPv4 and IPv6 forwarding examples
 
-The examples construct a 3,000-byte payload, split the source datagram,
-select a route for each fragment, forward once, reverse the fragment order
-and reassemble. The resulting bytes must equal the once-forwarded whole
-datagram. Forwarding at one remaining hop must return expiry without
-modifying the packet. IPv6 also carries a Hop-by-Hop header.
+The examples send 3,000 data bytes, split at MTU 1,280, select a route
+for each fragment, forward once, reverse the fragment order and reassemble.
+IPv6 starts with ECT(0), Hop-by-Hop, Destination Options, Routing and
+final Destination Options. The sender inserts Fragment at byte 64 after
+Routing. Mark only the last span CE and deliver it first. Compare the
+result with the once-forwarded whole packet carrying the combined mark.
+Forwarding at one remaining hop must return expiry without changing bytes.
 
 | Target under `@rattler_ip//` | Use |
 |---|---|
@@ -188,7 +190,7 @@ as well as the library key, and expire incomplete IPv6 datagrams within
 60 seconds of the first arrival. Keep atomic IPv6 fragments out of the
 slot table.
 
-## Forwarding fragments in 0.5.0
+## Forwarding fragments in 0.6.0
 
 The packet and batch call signatures are unchanged. A streaming caller
 can use `FlowKey::is_ipv4()` to select a family-specific budget. Account
@@ -245,14 +247,17 @@ fragment carries it. Compare every byte with the reassembled forwarded
 fragments. Using the untouched batch accounts for the sender-assigned
 IPv4 ID and the new checksum. Do not decrement the received result again.
 
-The [one-hop theorem](../datagram/specs/EndToEnd.antt) covers successful
-IPv4 splits and IPv6 splits where `walk` stops at the base header,
-subject to the [forwarding and delivery conditions](RFC.md).
-For longer IPv6 chains, the receiver has a conditional
-[delivery guarantee](../datagram/specs/Delivery.antt). The IPv6 example
-above and the [Go relay tests](../oracle/relay_test.go) exercise the
-combined path with extensions. Loss, duplicates and unequal hop counts
-fall outside the one-hop comparison.
+Use the [IPv4 theorem](../datagram/specs/EndToEnd.antt) with its
+[forwarding and delivery conditions](RFC.md). The [IPv6 theorem](../datagram/specs/IPv6.antt)
+covers every successful IPv6 split, including extensions on either side
+of Fragment. At Hop Limit 0 or 1 every emitted frame expires. Loss,
+duplicates and unequal hop counts fall outside the comparison.
+
+## Upgrading from 0.5
+
+Public Rattler signatures are unchanged. For AnTT clients constructing
+`Split` directly, supply the new `route6` field for IPv6. Callers using
+the `fragment.split` postcondition receive that evidence automatically.
 
 ## Upgrading from 0.2
 

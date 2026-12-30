@@ -1,0 +1,112 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.List use length, drop, get_or-drop, length-drop, drop-drop
+from std.Bool use Bool, true, false, cond
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌
+from Rattle.rattler_packet.specs use Link, Allowed, Walks, allowed, onward
+from Rattle.rattler_datagram.specs.Wire use Bytes, byte
+from Rattle.rattler_datagram.specs.Survey use Trace, base, advance, repeats
+
+-- Absolute byte positions keep the preceding Next Header field explicit.
+abbrev pub Site : ℕ → ℕ → Type 0
+Site pos link = (40 ≤ pos) × ((link ≡ 6) ⊎ (40 ≤ link)) × (link < pos)
+
+-- A section contains only complete, validated, non-Fragment extensions.
+-- Indices are start, preceding link and count at each end of the section.
+pub data Section (raw : Bytes) (after : Bool) (start field depth : ℕ) : ℕ → ℕ → ℕ → Type 0 where
+    empty : Section raw after start field depth start field depth
+    through : {i prev count : ℕ} (h : Bytes)
+        → Section raw after start field depth i prev count
+        → Site i prev → (byte raw prev ≡ 44 → ⊥)
+        → (after ≡ true → byte raw prev ≡ 0 → ⊥)
+        → Link (byte raw prev) (drop i raw) (byte raw i) h (drop (i + length h) raw)
+        → Allowed (byte raw prev) h (drop (i + length h) raw) 7 count false
+        → Section raw after start field depth (i + length h) i (count + 1)
+
+pub record Pieces (raw : Bytes) (pos prev count link split : ℕ) : Type 0 where
+    pub site : Site split link
+    pub before : split ≤ pos
+    pub depth : ℕ
+    pub room : depth ≤ 7
+    pub front : Section raw false 40 6 0 split link depth
+    pub back : Section raw true split link depth pos prev count
+
+pub record Cursor (raw : Bytes) (link split k : ℕ) (xs : Bytes)
+    (last : ℕ) (suffix : Bytes) (partial : Bool) (used : ℕ) : Type 0 where
+    pub pos : ℕ
+    pub prev : ℕ
+    pub count : ℕ
+    pub ok : Site pos prev
+    pub limit : pos ≤ length raw
+    pub at : length raw - length xs ≡ pos
+    pub next : k ≡ byte raw prev
+    pub bytes : xs ≡ drop pos raw
+    pub room : count ≤ 7
+    pub whole : Section raw false 40 6 0 pos prev count
+    pub pieces : Pieces raw pos prev count link split
+    pub rest : Walks k xs 7 count false last suffix partial used
+
+-- A new pivot moves the entire prefix to the left of Fragment. Other
+-- extensions accumulate to its right until another pivot is encountered.
+place : (raw : Bytes) (i prev count link split : ℕ) (h : Bytes) (move : Bool)
+    → Site i prev → (byte raw prev ≡ 44 → ⊥)
+    → (move ≡ false → byte raw prev ≡ 0 → ⊥)
+    → Link (byte raw prev) (drop i raw) (byte raw i) h (drop (i + length h) raw)
+    → Allowed (byte raw prev) h (drop (i + length h) raw) 7 count false
+    → Section raw false 40 6 0 (i + length h) i (count + 1) → Pieces raw i prev count link split
+    → Pieces raw (i + length h) i (count + 1) (cond move i link) (cond move (i + length h) split)
+place raw i prev count link split h true site real regular step ok all old =
+    record {
+       site = (omega only site.0, inr site.0, omega only step.0); before = omega;
+       depth = count + 1; room = omega only ok.0; front = all; back = empty
+    }
+place raw i prev count link split h false site real regular step ok all old =
+    record {
+       site = old.site; before = omega only old.before; depth = old.depth; room = old.room;
+       front = old.front; back = through h old.back site real (λ _. regular refl) step ok
+    }
+
+pub cursor : (raw : Bytes) {link split k : ℕ} {xs : Bytes}
+    {last : ℕ} {suffix : Bytes} {partial : Bool} {used : ℕ}
+    → 40 ≤ length raw
+    → Trace (length raw) (byte raw 6) (drop 40 raw) link split k xs
+    → Walks (byte raw 6) (drop 40 raw) 7 0 false last suffix partial used
+    → Cursor raw link split k xs last suffix partial used
+cursor raw size base walk =
+    let start : Site 40 6 = (omega, inl refl, omega) in
+    record {
+        pos = 40; prev = 6; count = 0; ok = start; limit = size;
+        at = omega only (size, length-drop 40 raw); next = refl; bytes = refl;
+        room = omega; whole = empty; rest = walk;
+        pieces = record {
+            site = start; before = omega; depth = 0; room = omega; front = empty; back = empty
+        }
+    }
+cursor raw size (advance {link = link} {split = split} {k = k} {next = next} {xs = xs}
+        {h = h} {t = t} trace clean step) walk =
+    let c = cursor raw size trace walk in
+    let i = c.pos in
+    let j = i + length h in
+    let good = allowed c.rest step in
+    let tail = onward c.rest step (λ bad. absurd (clean bad)) in
+    let next_eq : next ≡ byte raw i =
+        grind only (step.4, c.bytes, get_or-drop i raw 0 0) in
+    let bytes : t ≡ drop j raw =
+        grind only (step.3, c.bytes, drop-drop (length h) i raw) in
+    let fits : j ≤ length raw = omega only (c.at, c.ok.0, step.1) in
+    let at : length raw - length t ≡ j = omega only (fits, ap length bytes, length-drop j raw) in
+    let active : byte raw c.prev ≡ 44 → ⊥ = rw (← c.next) clean in
+    let path : Link (byte raw c.prev) (drop i raw) (byte raw i) h (drop j raw) =
+        rw (← c.next, ← c.bytes, ← next_eq, ← bytes) step in
+    let valid : Allowed (byte raw c.prev) h (drop j raw) 7 c.count false =
+        rw (← c.next, ← bytes) good in
+    let all = through h c.whole c.ok active grind_qf path valid in
+    record {
+        pos = j; prev = i; count = c.count + 1;
+        ok = (omega only c.ok.0, inr c.ok.0, omega only step.0); limit = fits;
+        at = at; next = next_eq; bytes = bytes; room = omega only good.0; whole = all;
+        pieces = rw (c.at, at) (place raw i c.prev c.count link split h (repeats k)
+                    c.ok active (grind only c.next) path valid all c.pieces);
+        rest = grind only (tail, clean)
+    }

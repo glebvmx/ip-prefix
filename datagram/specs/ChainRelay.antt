@@ -1,0 +1,305 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, suc, ◌≤◌, ◌<◌, ◌+◌, ◌-◌, bit_or
+from native.Bits use bit_or_assoc, bit_or_self
+from native.List use length, take, drop, set, length-set, length-drop, length-take, get_or-set-ne,
+    length-append, get_elem?-eq-get_or, get_or-append, get_or-take
+from std.Path use ◌≡◌, ap, sym, refl, ◌∙◌, subst
+from std.List use List, [], ◌∷◌, Permᴰ
+from std.Bool use Bool, true, false, cond
+from std.Logic use inl, inr, ◌⊎◌
+from Rattle.rattler_packet.specs use Eligible, ipv4, changed, Frame6
+from Rattle.rattler_fragments.specs use Partition, ValidAll, multiplicity
+from Rattle.rattler_datagram.specs.Wire use Bytes, Fragment, mask, byte, put16, restore, wire
+from Rattle.rattler_datagram.specs.Hop use paint, edit, notify, sent, prefix, twelve
+from Rattle.rattler_datagram.specs.Delivery use
+    Plan, Journey, InputFrame, family, code, arrived, Fits, marked,
+    Incoming, Arrivals, segments, part_span
+from Rattle.rattler_datagram.specs.Extended use Extended, desc_at, Locate, Found, here6, later6
+from Rattle.rattler_datagram.specs.Relay use Hop, Flight, reorder, traffic, edit_size
+from Rattle.rattler_datagram.specs.Offsets use size_put, keep
+from Rattle.rattler_datagram.specs.Admission use length_field
+from Rattle.rattler_datagram.specs.Whole use whole
+from Rattle.rattler_datagram.specs.ChainBatch use at6, ChainFrames
+
+-- Only the traffic class and Hop Limit change. For every extension
+-- offset the rest of the datagram is byte-for-byte identical.
+abbrev step : Bool → Bytes → Bytes
+step on = edit false on 0 0
+
+abbrev field : ℕ → Type 0
+field i = (i ≡ 6) ⊎ (40 ≤ i)
+
+octet : (x : Bytes) (on : Bool) (i : ℕ) → field i → byte (step on x) i ≡ byte x i
+octet x on i ok =
+    get_or-set-ne (set x 1 (paint false on (byte x 1))) 7 i (byte x 7 - 1) 0 (grind only ok)
+    ∙ get_or-set-ne x 1 i (paint false on (byte x 1)) 0 (grind only ok)
+
+abbrev transform : Bool → Fragment → Fragment
+transform on f = record {
+   key = f.key; offset = f.offset; more = f.more; bytes = f.bytes;
+   base = step on f.base; link = f.link; next = f.next
+}
+
+-- Reading fields from a changed packet has exactly the same effect
+-- as applying the changes only to the base of the decoded fragment.
+describe : (x : Bytes) (on : Bool) (at link : ℕ)
+    → 12 ≤ length x → 40 ≤ at
+    → desc_at (step on x) at link ≡ transform on (desc_at x at link)
+describe x on at link room bound =
+    let y = step on x in
+    let n = at - 12 in
+    let shift : at ≡ twelve n = omega only bound in
+    let skip : at + 8 ≡ twelve (n + 8) = omega only bound in
+    let kept : take at y ≡ step on (take at x) =
+        rw shift (prefix {P = λ xs. take (twelve n) (step on xs) ≡ step on (take (twelve n) xs)}
+           x room (λ a b c d e f g h i j k l t. refl)) in
+    let payload : drop (at + 8) y ≡ drop (at + 8) x =
+        rw skip (prefix {P = λ xs. drop (twelve (n + 8)) (step on xs) ≡ drop (twelve (n + 8)) xs}
+           x room (λ a b c d e f g h i j k l t. refl)) in
+    let addresses = prefix {P = λ xs.
+        (drop 8 (take 24 (step on xs)) ≡ drop 8 (take 24 xs))
+        × (drop 24 (take 40 (step on xs)) ≡ drop 24 (take 40 xs))}
+        x room (λ a b c d e f g h i j k l t. (refl, refl)) in
+    grind only (kept, payload, addresses, octet x on at (inr bound), octet x on (at + 2) (inr omega),
+       octet x on (at + 3) (inr omega), octet x on (at + 4) (inr omega),
+       octet x on (at + 5) (inr omega), octet x on (at + 6) (inr omega),
+       octet x on (at + 7) (inr omega))
+
+-- A pre-Fragment extension continues to occupy the same bytes. On a
+-- later step its own start becomes the preceding Next Header link.
+relocate : {x : Bytes} {f : Fragment} {link kind : ℕ} {rest : Bytes}
+    → Locate x f link kind rest → (on : Bool) → field link
+    → 40 + length rest ≤ length x
+    → Locate (step on x) (transform on f) link kind rest
+relocate {x = x} {link = link} {rest = rest} (here6 first found) on control enough =
+    let pos = length x - length rest in
+    let size = edit_size false on 0 0 x in
+    let same = describe x on pos link (omega only enough) (omega only enough) in
+    let preceding = octet x on link control in
+    let hi = octet x on (pos + 2) (inr (omega only enough)) in
+    let lo = octet x on (pos + 3) (inr (omega only enough)) in
+    here6 first (grind only (found, same, size, preceding, hi, lo))
+relocate {x = x} {rest = rest} (later6 {hdr = hdr} {tail = tail} different first onward) on _ enough =
+    let reached = relocate onward on (inr (omega only enough))
+        (omega only (enough, ap length first.3, length-drop (length hdr) rest)) in
+    later6 different first (rw (edit_size false on 0 0 x) reached)
+
+extended : (x : Bytes) (at link : ℕ) (on : Bool) → 40 ≤ at
+    → Extended x (desc_at x at link) → Extended (step on x) (desc_at (step on x) at link)
+extended x at link on start valid =
+    let fit = valid.frame.0 in
+    let room : 12 ≤ length x = omega only fit in
+    let position = relocate valid.locate on (inl refl)
+        (omega only (fit, length-drop 40 x)) in
+    let framing = prefix {P = λ xs.
+        Frame6 xs (byte xs 0) → Frame6 (step on xs) (byte (step on xs) 0)}
+        x room (λ a b c d e f g h i j k l t ok. ok) valid.frame in
+    let payload = prefix {P = λ xs. drop 40 (step on xs) ≡ drop 40 xs}
+        x room (λ a b c d e f g h i j k l t. refl) in
+    record {
+        frame = framing; last = valid.last; suffix = valid.suffix;
+        noninitial = valid.noninitial; used = valid.used;
+        path = rw (octet x on 6 (inl refl), payload) valid.path;
+        upper = valid.upper;
+        locate = rw (describe x on at link room start, octet x on 6 (inl refl), payload) position
+    }
+
+-- Editing bytes 1 and 7 commutes with restoring either byte 6 of the
+-- base header or the start of any preceding extension.
+restore_link : (h : Bytes) (link next : ℕ) (on : Bool)
+    → 12 ≤ length h → field link
+    → set (step on h) link next ≡ step on (set h link next)
+restore_link h link next on room (inl base) =
+    rw base (prefix {P = λ x. set (step on x) 6 next ≡ step on (set x 6 next)}
+       h room (λ a b c d e f g i j k l m t. refl))
+restore_link h link next on room (inr ext) =
+    let n = link - 12 in
+    let shift : link ≡ twelve n = omega only ext in
+    rw shift (prefix {P = λ x. set (step on x) (twelve n) next ≡ step on (set x (twelve n) next)}
+       h room (λ a b c d e f g i j k l m t. refl))
+
+abbrev pub relayed6 : Plan → ℕ → ℕ → Bool → List Bytes → Journey
+relayed6 p at link on sentList =
+    at6 (record { key = p.key; header = step on p.header; body = p.body; ecn = p.ecn })
+        at link (marked false sentList)
+
+one : (p : Plan) (at link : ℕ) (ce on : Bool) (sentList : List Bytes) (x y : Bytes)
+    (hop : Hop false x y)
+    → family p ≡ false → 40 ≤ at → field link
+    → InputFrame (at6 p at link ce) x → Extended x (desc_at x at link)
+    → ((desc_at x at link).offset ≡ 0 → hop.ce ≡ on)
+    → let j = relayed6 p at link on sentList in
+         InputFrame j y × (part_span j y ≡ part_span (at6 p at link ce) x)
+         × (code false x ≡ mask false → code false y ≡ mask false)
+         × (hop.ce ≡ true → code false y ≡ mask false)
+one p at link ce on sentList x y hop v6 start control input valid chosen =
+    let room : 12 ≤ length x = omega only valid.frame.0 in
+    let version : ipv4 x ≡ false = grind only valid.frame.3 in
+    let eq : y ≡ step hop.ce x = hop.bytes ∙ sent false hop.ce x room version in
+    let same : desc_at y at link ≡ transform hop.ce (desc_at x at link) =
+        rw eq (describe x hop.ce at link room start) in
+    let tc : byte y 1 ≡ paint false hop.ce (byte x 1) =
+        rw eq (prefix {P = λ xs. byte (step hop.ce xs) 1 ≡ paint false hop.ce (byte xs 1)}
+             x room (λ a b c d e f g h i j k l t. refl)) in
+    let traffic_ok = traffic false hop.ce x y tc hop.permitted in
+    let kept = restore_link (take at x) link (byte x at) hop.ce
+        (omega only (room, start, length-take at x)) control in
+    (record {
+        valid = inr (v6, rw eq (extended x at link hop.ce start valid));
+        owner = grind only (input.owner, same); content = grind only (input.content, same);
+        compatible = grind only (v6, input.compatible, traffic_ok.0);
+        header = λ zero.
+            let off : (desc_at x at link).offset ≡ 0 = grind only (zero, same) in
+            grind only (v6, same, kept, input.header off, chosen off)
+    }, grind only same,
+       λ old. grind only (old, tc, traffic_ok.1), traffic_ok.1)
+
+-- Once the first frame owns byte zero, no later frame can change the
+-- restored header. Preserve each span and every pre-existing CE mark.
+tails : (p : Plan) (at link : ℕ) (ce on : Bool) (sentList xs ys : List Bytes)
+    → family p ≡ false → 40 ≤ at → field link
+    → Incoming (at6 p at link ce) xs → ChainFrames at link xs → Flight false xs ys
+    → ValidAll (length p.body) (segments (at6 p at link ce) xs)
+    → multiplicity 0 (segments (at6 p at link ce) xs) ≡ 0
+    → let j = relayed6 p at link on sentList in
+         Incoming j ys × (segments j ys ≡ segments (at6 p at link ce) xs)
+         × (length ys ≡ length xs) × (marked false xs ≡ true → marked false ys ≡ true)
+tails p at link ce on sentList [] [] _ _ _ _ _ _ _ _ = (tt, refl, refl, grind_qf)
+tails p at link ce on sentList [] (_ ∷ _) _ _ _ _ _ bad _ _ = absurd bad
+tails p at link ce on sentList (_ ∷ _) [] _ _ _ _ _ bad _ _ = absurd bad
+tails p at link ce on sentList (x ∷ xs) (y ∷ ys) v6 start control incoming frames moves valid none =
+    let next = tails p at link ce on sentList xs ys v6 start control
+        incoming.1 frames.1 moves.1 valid.1 (omega only none) in
+    let pair = one p at link ce on sentList x y moves.0 v6 start control incoming.0 frames.0
+        (λ zero. absurd (grind only (none, zero, valid.0.0))) in
+    ((pair.0, next.0), grind only (pair.1, next.1), ap suc next.2,
+        λ old. grind only (old, pair.2, next.3))
+
+routed : (p : Plan) (at link : ℕ) (ce : Bool) (x y : Bytes) (xs ys : List Bytes)
+    (hop : Hop false x y) → Flight false xs ys
+    → family p ≡ false → 40 ≤ at → field link
+    → Arrivals (at6 p at link ce) (x ∷ xs) → ChainFrames at link (x ∷ xs)
+    → (desc_at x at link).offset ≡ 0
+    → Arrivals (relayed6 p at link hop.ce (y ∷ ys)) (y ∷ ys)
+       × (ce ≡ true → marked false (y ∷ ys) ≡ true)
+       × (hop.ce ≡ true → marked false (y ∷ ys) ≡ true)
+routed p at link ce x y xs ys hop moves v6 start control d frames zero =
+    let j = relayed6 p at link hop.ce (y ∷ ys) in
+    let rest = tails p at link ce hop.ce (y ∷ ys) xs ys v6 start control
+        d.inputs.1 frames.1 moves d.cover.0.1
+        (grind only (d.cover.1 0 d.positive, d.cover.0.0.0, zero)) in
+    let first = one p at link ce hop.ce (y ∷ ys) x y hop v6 start control d.inputs.0 frames.0 (λ _. refl) in
+    let same : segments j (y ∷ ys) ≡ segments (at6 p at link ce) (x ∷ xs) =
+        grind only (first.1, rest.1) in
+    (record {
+        bound = omega only (d.bound, rest.2); positive = d.positive;
+        fits = rw (edit_size false hop.ce 0 0 p.header) d.fits;
+        inputs = (first.0, rest.0);
+        cover = subst (Partition (length p.body)) (sym same) d.cover;
+        congestion = rw v6 refl
+    }, λ old. grind only (old, d.congestion, v6, first.2, rest.3),
+       λ now. grind only (first.3 now))
+
+-- Reapplying a CE mark on the whole datagram is idempotent. The
+-- original and forwarded sets may each contain mixed ECT and CE.
+abbrev combine : Bool → Bytes → Bytes
+combine ce h = cond ce (set h 1 (bit_or (byte h 1) (mask false))) h
+
+combined_size : (ce : Bool) (h : Bytes) → length (combine ce h) ≡ length h
+combined_size false h = refl
+combined_size true h = length-set h 1 (bit_or (byte h 1) (mask false))
+
+include : (old new : Bool) (b : ℕ) → (old ≡ true → new ≡ true)
+    → paint false new (paint false old b) ≡ paint false new b
+include false new b _ = refl
+include true false b bad = absurd (grind only (bad refl))
+include true true b _ =
+    bit_or_assoc b (mask false) (mask false) ∙ ap (bit_or b) (bit_or_self (mask false))
+
+combine_pair : (ce : Bool) (a b : ℕ) (t : Bytes)
+    → combine ce (a ∷ b ∷ t) ≡ a ∷ paint false ce b ∷ t
+combine_pair false _ _ _ = refl
+combine_pair true _ _ _ = refl
+
+combine_hop : (old on new : Bool) (h : Bytes) → 12 ≤ length h
+    → (old ≡ true → new ≡ true) → (on ≡ true → new ≡ true)
+    → combine new (step on h) ≡ step new (combine old h)
+combine_hop old on new h room prior head =
+    prefix {P = λ x. combine new (step on x) ≡ step new (combine old x)} h room
+       λ a b c d e f g i j k l m tail.
+         let eq = include on new b head ∙ sym (include old new b prior) in
+         let updated = c ∷ d ∷ e ∷ f ∷ g ∷ (i - 1) ∷ j ∷ k ∷ l ∷ m ∷ tail in
+         combine_pair new a (paint false on b) updated
+         ∙ ap (λ tc. a ∷ tc ∷ updated) eq
+         ∙ ap (step new) (sym (combine_pair old a b (c ∷ d ∷ e ∷ f ∷ g ∷ i ∷ j ∷ k ∷ l ∷ m ∷ tail)))
+
+-- For a batch whose Fragment header occurs at an arbitrary common
+-- offset, one successful hop and permitted CE marking of each frame
+-- commute with assembly. The receiver may see any permutation.
+pub relay6 : (p : Plan) (at link : ℕ) (ce : Bool) (x y : Bytes) (xs ys batch : List Bytes)
+    (hop : Hop false x y) → Flight false xs ys
+    → family p ≡ false → 40 ≤ at → ((link ≡ 6) ⊎ (40 ≤ link))
+    → Arrivals (at6 p at link ce) (x ∷ xs) → ChainFrames at link (x ∷ xs)
+    → (desc_at x at link).offset ≡ 0 → Permᴰ (y ∷ ys) batch
+    → Eligible (arrived (at6 p at link ce)) → ipv4 (arrived (at6 p at link ce)) ≡ false
+    → let j = relayed6 p at link hop.ce (y ∷ ys) in
+        Arrivals j batch × (arrived j ≡ notify false (marked false batch) (changed (arrived (at6 p at link ce))))
+relay6 p at link ce x y xs ys batch hop moves v6 start control d frames zero order eligible version =
+    let j = relayed6 p at link hop.ce (y ∷ ys) in
+    let sentList = routed p at link ce x y xs ys hop moves v6 start control d frames zero in
+    let a = reorder j order sentList.0 in
+    let final = marked false (y ∷ ys) in
+    let prior = combine ce p.header in
+    let whole_in : arrived (at6 p at link ce) ≡ wire prior p.body false = rw v6 refl in
+    let whole_out : arrived j ≡ wire (combine final (step hop.ce p.header)) p.body false = rw v6 refl in
+    let space : Fits false (length prior) (length p.body) =
+        grind only (combined_size ce p.header, v6, d.fits) in
+    let merged = combine_hop ce hop.ce final p.header (omega only (d.fits.1 v6)) sentList.1 sentList.2 in
+    let equal = whole false final 0 0 prior p.body space (rw (← whole_in) version) grind_qf in
+    let signal : final ≡ marked false batch = grind only (v6, a.congestion) in
+    (a, whole_out ∙ ap (λ h. wire h p.body false) merged ∙ equal
+        ∙ ap (λ mark. notify false mark (changed (wire prior p.body false))) signal
+        ∙ ap (λ packet. notify false (marked false batch) (changed packet)) (sym whole_in))
+
+keep_ce : (h : Bytes) (ce : Bool) (i : ℕ) → (i ≡ 0) ⊎ (i ≡ 7)
+    → byte (combine ce h) i ≡ byte h i
+keep_ce h false i _ = refl
+keep_ce h true i control = get_or-set-ne h 1 i (bit_or (byte h 1) (mask false)) 0 (grind only control)
+
+-- The whole packet has the version and Hop Limit of the offset-zero
+-- fragment. Restoring its link, combining CE and writing Payload Length
+-- leave both fields untouched, even with extensions on either side.
+pub whole_controls : (p : Plan) (at link : ℕ) (ce : Bool) (x y : Bytes) (xs : List Bytes)
+    → Hop false x y → family p ≡ false → 40 ≤ at → ((link ≡ 6) ⊎ (40 ≤ link))
+    → Arrivals (at6 p at link ce) (x ∷ xs) → ChainFrames at link (x ∷ xs)
+    → (desc_at x at link).offset ≡ 0
+    → Eligible (arrived (at6 p at link ce)) × (ipv4 (arrived (at6 p at link ce)) ≡ false)
+whole_controls p at link ce x y xs hop v6 start control d frames zero =
+    let base = combine ce p.header in
+    let total = length base + length p.body in
+    let hdr = put16 base 4 (total - 40) in
+    let full = wire base p.body false in
+    let eq : arrived (at6 p at link ce) ≡ full = rw v6 refl in
+    let fits = d.fits.1 v6 in
+    let size = combined_size ce p.header in
+    let enough : 4 + 2 ≤ length base = omega only (size, fits.0) in
+    let written = size_put base 4 (total - 40) enough in
+    let n : length full ≡ total = omega only (length-append hdr p.body, written) in
+    let room : 40 ≤ length full = omega only (size, fits.0, n) in
+    let head : p.header ≡ restore false (desc_at x at link) =
+        grind only (d.inputs.0.header zero, v6) in
+    let same : (i : ℕ) → (i ≡ 0) ⊎ (i ≡ 7) → byte full i ≡ byte x i =
+        λ i choice.
+            get_or-append hdr p.body 0 i (omega only (choice, written, size, fits.0))
+            ∙ keep base 4 (total - 40) i enough (grind only choice)
+            ∙ keep_ce p.header ce i choice ∙ ap (λ h. byte h i) head
+            ∙ get_or-set-ne (take at x) link i (byte x at) 0 (grind only (control, choice))
+            ∙ get_or-take at x i 0 (omega only (choice, start)) in
+    let first = same 0 (inl refl) in
+    let frame : Frame6 full (byte full 0) =
+        (room, omega only (n, size, fits.1),
+         get_elem?-eq-get_or full 0 (omega only room),
+         rw first frames.0.frame.3, rw n (length_field base p.body 4 (total - 40) enough)) in
+    let version : ipv4 full ≡ false = grind only frame.3 in
+    rw eq ((inr frame, grind only (version, frames.0.frame.3, hop.accepted.1, same 7 (inr refl)),
+            grind only version), version)

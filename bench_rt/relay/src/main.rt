@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Native one-hop IPv6 paths at the same input length and IP MTU.
+#![dialect(Rust)]
+
+use rattler_ip::parse_addr;
+use rattler_packet::{build, forward};
+use rattler_datagram::{fragment, reassemble};
+use std::time::Instant;
+
+const MTU: usize = 1280;
+
+// The 4-header fixture matches the external consumer. The 7-header
+// case exercises the structural walk budget without routing actions.
+fn input(count: usize, size: usize) -> Vec<u8> {
+    let mut payload = Vec::new();
+    if count > 0 {
+        payload.extend_from_slice(&[60, 0, 1, 4, 0, 0, 0, 0]); // Hop-by-Hop
+        payload.extend_from_slice(&[43, 0, 1, 4, 0, 0, 0, 0]); // pre-routing options
+        payload.extend_from_slice(&[60, 0, 253, 0, 0, 0, 0, 0]); // Routing
+        for _ in 4..count {
+            payload.extend_from_slice(&[60, 0, 1, 4, 0, 0, 0, 0]);
+        }
+        payload.extend_from_slice(&[253, 0, 1, 4, 0, 0, 0, 0]); // final options
+    }
+    payload.resize(size, 0x5a);
+    let src = parse_addr("2001:db8::1").unwrap();
+    let dst = parse_addr("2001:db8:1::17").unwrap();
+    let mut raw = build(src, dst, 64, if count == 0 { 253 } else { 0 }, &[], &payload).ok().unwrap();
+    raw[1] = 0x20; // ECT(0)
+    raw
+}
+
+#[inline(never)]
+fn run_batch(raw: &[u8], expected: &[u8], start: u32, iterations: u32) -> usize {
+    let mut frames = 0;
+    for id in start..start + iterations {
+        let mut parts = fragment(raw, MTU, id).ok().unwrap();
+        frames += parts.len();
+        for part in &mut parts { forward(part).ok().unwrap(); }
+        parts.reverse();
+        parts[0][1] |= 0x30; // CE on the last span, delivered first
+        let result = reassemble(&parts).ok().unwrap();
+        assert!(result.as_slice() == expected);
+    }
+    frames
+}
+
+fn main() {
+    println!("payload,headers,round,position,datagrams,fragments,elapsed_ns");
+    let mut id = 0;
+    for size in [3000usize, 60000] {
+        let n = if size == 3000 { 2000 } else { 200 };
+        // Every permutation once, with each profile in every position twice.
+        let orders = [[0, 4, 7], [4, 7, 0], [7, 0, 4], [7, 4, 0], [4, 0, 7], [0, 7, 4]];
+        for (round, order) in orders.iter().enumerate() {
+            for (pos, &count) in order.iter().enumerate() {
+                let raw = input(count, size);
+                let mut expected = raw.clone();
+                forward(&mut expected).ok().unwrap();
+                expected[1] |= 0x30;
+                let per_packet = run_batch(&raw, &expected, id, 1);
+                id += 1;
+                let start = Instant::now();
+                let frames = run_batch(&raw, &expected, id, n);
+                let nanos = start.elapsed().as_nanos();
+                id += n;
+                assert!(frames == per_packet * n as usize);
+                println!("{size},{count},{round},{pos},{n},{frames},{nanos}");
+            }
+        }
+    }
+}

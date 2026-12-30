@@ -59,6 +59,23 @@ mutate() {
     sed -i "s|$from|$to|" "$src"
     grep -Fq "$to" "$src"
     reject "$log" "//$dir:rattler_$pkg"
+    if [[ -n ${6:-} ]]; then
+        # A handwritten sender proof reports its failing tactic instead of
+        # listing generated goals. Check both the enclosing goal and subgoal.
+        local proof="$dir/proofs/Send.antt" line
+        test "$(grep -c '^error:' "$log")" = 1
+        grep -Fq "the goal fails, where it asks for \`$6" "$log"
+        line=$(awk -v file="$proof" '$1 == "-->" && index($2, file ":") == 1 {
+            split($2, pos, ":"); print pos[2]
+        }' "$log")
+        [[ $line =~ ^[1-9][0-9]*$ ]]
+        awk -v line="$line" -v goal="$goal" '
+            /^pub / { expected = ($2 "-goal" == goal && index($0, "goals." goal " ")) }
+            NR == line && /grind/ { matched = expected }
+            END { exit !matched }
+        ' "$proof"
+        return
+    fi
     if [[ $(grep -c '^    goal ' "$log") != 1 ]] ||
         ! grep -Fxq "      from Rattle.rattler_$pkg.crate.needs use $goal" "$log"; then
         echo "expected only $goal in $log" >&2
@@ -82,3 +99,11 @@ mutate packet 'return Err(Error::ChainLimit); }' \
 echo 'rejected refusal to walk a valid IPv6 Routing header'
 mutate datagram '132 => 12' '132 => 13' 'upper_size-returns-then-len-n-clause-accepts-goal' sctp
 echo 'rejected refusal to accept a 12-byte SCTP common header'
+mutate datagram 'link = raw.len() - rest.len();' \
+    'link = if protocol == 43 { 6 } else { raw.len() - rest.len() };' \
+    layout6-loop-protocol-preserved-goal routinglink 'Trace (length h.args.p.raw.now)'
+echo 'rejected rewriting the base Next Header instead of the Routing link'
+mutate datagram 'split + piece.len < need' \
+    'split + piece.len + (if split > 40 { 8 } else { 0 }) < need' \
+    fragment-loop-offset-preserved-goal shortfirst 'h.if-v4.value-field-2 + 8 ≤ length frame'
+echo 'rejected allowing an IPv6 first fragment eight bytes short after extensions'

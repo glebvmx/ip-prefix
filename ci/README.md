@@ -46,15 +46,17 @@ repository. Use a clean export, preserving executable bits and symlinks.
 Only the generated top-level `build/` is excluded. The compiler and AnTT
 in that directory have separate SHA-256 pins. Extra output links or
 untracked source files will change the tree and fail verification.
-The verifier requires all six executable verdicts to match their corresponding
+The verifier requires all seven executable verdicts to match their corresponding
 binaries byte for byte, checks the artifact hashes, runs the consumer
 and the full Go suite, then runs three differential fuzzers for 30 seconds each.
 The fuzzer limits minimization of each new input to one second.
-A positive control and eight negative controls exercise proof rejection.
+A positive control and ten negative controls exercise proof rejection.
 The mutations cover Hop Limit serialization, ECN propagation, refusal of
 a two-fragment batch and premature rejection of an IPv4 packet at TTL 2.
 Two more reject an otherwise valid IPv6 Routing header and raise the
-SCTP common header minimum from 12 to 13 bytes. See [PROOFS.md](../PROOFS.md).
+SCTP common header minimum from 12 to 13 bytes. The final pair rewrites
+the wrong Next Header field after Routing and permits a short first
+fragment after extensions. See [PROOFS.md](../PROOFS.md).
 
 For changes to verifier inputs, inspect the diff of `ci/inputs` against
 [inputs.sha256](stand/inputs.sha256). Update the manifest for the reviewed
@@ -68,7 +70,7 @@ commit once with `ci/package "$COMMIT" "$NEW_DELIVERY_DIR"`. Preserve the
 resulting digest separately. Verify that exact file in a new Bazel module.
 
 ```bash
-ci/consumer "$NEW_DELIVERY_DIR/rattler_ip-0.5.0.tar.gz" "$RELEASE_SHA256" "$NEW_WORKSPACE"
+ci/consumer "$NEW_DELIVERY_DIR/rattler_ip-0.6.0.tar.gz" "$RELEASE_SHA256" "$NEW_WORKSPACE"
 ```
 
 Use absolute paths. This checks the archive's identity, external module

@@ -48,11 +48,14 @@ the absence of nonempty axiom reports. It includes a passing control, an
 invalid IPv4 /33 membership postcondition and a false IPv6 /65 equality.
 Six [mutations](ci/negative) check IPv6 Hop Limit serialization, CE
 propagation and refusal of valid input at four boundaries (a two-frame
-batch, IPv4 TTL 2, IPv6 Routing and a 12-byte SCTP common header). Each must fail exactly its named generated goal.
+batch, IPv4 TTL 2, IPv6 Routing and a 12-byte SCTP common header). Two additional mutations
+misplace the Fragment link after Routing and relax first-frame capacity
+by eight bytes. Each failure must match its expected goal. For the
+last pair CI also checks the failing handwritten proof and the prefix of the subgoal.
 An unrelated error, timeout or missing proof blocks acceptance. A hosted
 Go check alone supplies no AnTT result.
 
-## Packet and route proofs through 0.5
+## Packet and route proofs through 0.6
 
 | Scope | Checked fact | Remaining test boundary |
 |---|---|---|
@@ -62,13 +65,18 @@ Go check alone supplies no AnTT result.
 | [Chain walk](packet/proofs/Walk.antt) | [Walks](packet/specs/Walk.antt) is necessary and sufficient on IPv6. Protocol, remaining bytes, noninitial flag and count are unique. The relation checks encoded extents, TLV lengths, budget and structural order, stopping after a noninitial Fragment. | Option actions, routing semantics and authentication are caller concerns. |
 | [Flow slots](fragments/README.md) | Checked bounds, progress and alignment of planned spans. Accepted bytes and previous marks are preserved. The [acceptance invariant](fragments/specs/Delivery.antt) tracks a partition in any order. Foreign keys cannot change the slot. Fixed deadline and cleanup contracts. A returned payload has no unoccupied positions. | Live identity uniqueness, resource policy and expiration scheduling belong to the caller. |
 | [Readiness](fragments/specs/Count.antt) | The counter equals the population of the marks. For an active slot with known end, completion is equivalent to full coverage. | Runtime and space costs are observations. |
-| [Source fragmentation](datagram/specs/Send.antt) | `Split` partitions the input. `Cuts` accounts for every emitted frame, its MTU bound, offsets, flags and exact serialization given the split. [Copied](datagram/specs/Options.antt) binds the original options to the retained TLVs and padding. The ID comes from the bounded caller argument. | For arbitrary IPv6 chains, split selection and preservation of the full first header have wire tests. |
+| [Source fragmentation](datagram/specs/Send.antt) | `Split` partitions the input. `Cuts` accounts for every emitted frame, its MTU bound, offsets, flags and exact serialization given the split. [Copied](datagram/specs/Options.antt) binds the original options to the retained TLVs and padding. The ID comes from the bounded caller argument. | An exact criterion for successful fragmentation from the packet, ID and MTU remains open. |
 | [Batch assembly](datagram/README.md) | `reassemble` is total. Every success satisfies `Assembled` over the original list. [Unique](datagram/proofs/Unique.antt) proves exactly one contribution at every payload position. The result includes the reconstructed header, length, CE handling and IPv4 checksum calculation. | This success postcondition alone gives no acceptance guarantee. |
-| [First header](datagram/specs/Upper.antt) | `upper_size` checks the extent for TCP, UDP, ICMPv6, UDP-Lite, SCTP and DCCP. Any sufficiently long prefix preserves the required fields. `Split.firstUpper` applies this to the actual direct IPv6 first span. | An opaque terminal has no modeled minimum. Transport checksums and message validity are outside the contract. |
+| [First header](datagram/specs/Upper.antt) | `upper_size` checks the extent for TCP, UDP, ICMPv6, UDP-Lite, SCTP and DCCP. Any sufficiently long prefix preserves the required fields. `Split.route6` combines [the walk and selected link](datagram/specs/Survey.antt) with first-frame capacity for all supported IPv6 chains. | An opaque terminal has no modeled minimum. Transport checksums and message validity are outside the contract. |
 | [Delivery](datagram/specs/Admission.antt) | `source` derives `Shape`, `Supported` and `Fits` from a successful split for IPv4 or a direct-terminal IPv6 source. [Transit](datagram/specs/Transit.antt) and [delivery](datagram/specs/Delivery.antt) yield `Arrivals` for any permutation. The receiver must return the exact restored datagram. | Every frame must arrive once. An assigned IPv4 ID can change the ID and checksum relative to the input. |
-| [Extended delivery](datagram/specs/Extended.antt) | `Arrivals` also accepts an IPv6 [chain](datagram/proofs/ChainWitness.antt) with Fragment at a variable offset and a compatible mix of ECT and CE. `reassemble.delivered` returns `Ok (arrived j)`. [Relay.reorder](datagram/specs/Relay.antt) preserves this premise under permutation. | [Received-byte conditions](datagram/README.md#longer-ipv6-chains) are required for general extension chains. Deriving them from the sender remains open. |
-| [One-hop delivery](datagram/specs/EndToEnd.antt) | `source_relay` compares forwarding a restored datagram with restoring its forwarded fragments. Under the direct source profile and forwarding premises both assemblies succeed and final bytes agree after combining CE. [Examples](datagram/proofs/Witness.antt) cover each family. | Requires forwarding eligibility, restored family, IPv4 recomputation and only the modeled external CE edits. The [Go matrix](oracle/relay_test.go) also covers longer extension chains. |
+| [IPv6 source and delivery](datagram/specs/IPv6.antt) | `source` derives [readable frames](datagram/specs/ChainFrame.antt) from `Split` and the IPv6 family. `receive` supplies `Arrivals` and exact input bytes for every permutation via [ChainBatch](datagram/specs/ChainBatch.antt). Apply `reassemble.delivered` for success. | The sender walk allows seven extensions, the receiver eight including Fragment. Every emitted frame must arrive once. |
+| [One-hop delivery](datagram/specs/EndToEnd.antt) | `source_relay` compares forwarding a restored datagram with restoring its forwarded fragments. Under the direct source profile and forwarding premises both assemblies succeed and final bytes agree after combining CE. [Examples](datagram/proofs/Witness.antt) cover each family. | Requires forwarding eligibility, restored family, IPv4 recomputation and only the modeled external CE edits. |
+| [IPv6 forwarding with extensions](datagram/specs/IPv6.antt) | After successful source fragmentation, `forward` derives whole and per-frame eligibility from Hop Limit above one. Reassembling the forwarded frames in any order yields the once-forwarded input with combined CE. `expire` covers every frame at zero or one. | [External marking](datagram/specs/ChainFlight.antt) may select frames by original bytes. Not-ECT stays unchanged. Policy and delivery are external. |
 | [Radix](radix/README.md) | `equivalence` composes constructor, lookup and reference contracts. The result is the same optional pair for every table and query, including duplicates, host bits, misses and mapped inputs. Lookup is total. | No unconditional termination proof for construction or destruction. Space and runtime are measurements. |
+
+[SourceWitness](datagram/proofs/SourceWitness.antt) constructs an 81-byte
+instance of the mathematical split. The [Go suite](oracle/relay_test.go)
+checks the actual split and resulting bytes against that example.
 
 The [external consumer](examples/src/main.rt) exercises both families from
 construction through fragmentation, lookup, forwarding and reassembly.

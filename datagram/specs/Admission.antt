@@ -41,7 +41,7 @@ Origin false h body mtu =
     × (byte h 0 / 16 ≡ 6) × Terminal (byte h 6)
 
 -- Both bytes of a length field are the bytes written by put16.
-length_field : (h payload : Bytes) (i n : ℕ) → i + 2 ≤ length h
+pub length_field : (h payload : Bytes) (i n : ℕ) → i + 2 ≤ length h
     → field16 (put16 h i n ++ payload) i n
 length_field h payload i n fits =
     let first = take i h in
@@ -62,7 +62,7 @@ length_field h payload i n fits =
 
 -- Atomic fragments have both offset and M clear. These are exactly
 -- the bits selected by the receiver's 0xfff9 test.
-atomic : (w : ℕ) → bit_and w 65529 ≡ 0 →
+pub atomic : (w : ℕ) → bit_and w 65529 ≡ 0 →
     (bit_and w 65528 ≡ 0) × (bit_and w 1 ≡ 0)
 atomic w zeroes =
     let a = bit_and-div-two-pow 3 w 65529 in

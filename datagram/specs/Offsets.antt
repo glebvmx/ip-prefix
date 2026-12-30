@@ -20,14 +20,14 @@ from Rattle.rattler_datagram.specs.Read use size4, desc
 from Rattle.rattler_datagram.specs.Send use Cuts, begin, append, template
 from Rattle.rattler_datagram.specs.Order use ExactSpans, span
 
-abbrev field6 : ℕ → Bool → ℕ
+abbrev pub field6 : ℕ → Bool → ℕ
 field6 off more = bit_or off (cond more 1 0)
 
 abbrev field4 : ℕ → Bool → ℕ
 field4 off more = bit_or (off / 8) (cond more 8192 0)
 
 -- The offset and MF bit use different masks in each protocol.
-flags6 : (off : ℕ) (more : Bool) → off % 8 ≡ 0 → off < 65536
+pub flags6 : (off : ℕ) (more : Bool) → off % 8 ≡ 0 → off < 65536
     → (field6 off more < 65536) × (bit_and (field6 off more) 65528 ≡ off)
     × (not (eqb (bit_and (field6 off more) 1) 0) ≡ more)
 flags6 off more aligned small =

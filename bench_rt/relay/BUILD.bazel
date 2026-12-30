@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "relay",
+    baseline = True,
+    deps = [
+        "//:rattler_ip",
+        "//packet:rattler_packet",
+        "//datagram:rattler_datagram",
+        "@rattle//library/std",
+    ],
+)

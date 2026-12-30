@@ -18,7 +18,7 @@ go test -tags=guarded -count=1 ./benchmarks
 awk 'length($1) != 64 || $1 !~ /^[0-9a-f]+$/ || NF != 2 {exit 1} {print $2}' ci/stand/proofs.sha256 |
     cmp - <(sed 's|^|bazel-bin/|' ci/stand/artifacts)
 if grep -Ern '(proved[[:space:]]*=[[:space:]]*False|unproved[[:space:]]*=|axioms[[:space:]]*=|--allow-(holes|axioms))' \
-      BUILD.bazel */BUILD.bazel fragments/check/BUILD.bazel .bazelrc ci/bazel ci/verify; then exit 1; fi
+      BUILD.bazel */BUILD.bazel bench_rt/*/BUILD.bazel fragments/check/BUILD.bazel .bazelrc ci/bazel ci/verify; then exit 1; fi
 if find . -name '*.py' -print | grep .; then exit 1; fi
 (cd benchmarks/results && sha256sum --strict -c SHA256SUMS)
 awk -F, 'NR==1 {next}
@@ -38,4 +38,19 @@ awk -F, 'NR==1 {next}
        if (pairs!=16) exit 1}' benchmarks/results/samples.csv
 runner=$(awk '/bench_rt\/bench_rt.verdict$/ {print $1}' ci/stand/proofs.sha256)
 grep -Fx "runner_sha256=$runner" benchmarks/results/environment.txt
+# Each source payload runs all three extension profiles in all six orders.
+relay=$(awk '/bench_rt\/relay\/relay.verdict$/ {print $1}' ci/stand/proofs.sha256)
+grep -Fx "runner_sha256=$relay" benchmarks/relay/environment.txt
+grep -Fx "source_sha256=$(sha256sum bench_rt/relay/src/main.rt | cut -d' ' -f1)" benchmarks/relay/environment.txt
+awk -F, 'NR==1 {if ($0!="payload,headers,round,position,datagrams,fragments,elapsed_ns") exit 1; next}
+  { if (NF != 7) exit 1
+    for (i=1; i<=NF; i++) if ($i !~ /^(0|[1-9][0-9]*)$/) exit 1
+    if (($1!=3000 && $1!=60000) || ($2!=0 && $2!=4 && $2!=7) || $3>=6 || $4>=3 || $7<1) exit 1
+    if ($5 != ($1==3000 ? 2000 : 200) || $6 != $5*($1==3000 ? 3 : ($2==0 ? 49 : 50))) exit 1
+    if (seen[$1,$3,$2]++ || slot[$1,$3,$4]++) exit 1
+    sizes[$1]=1; order[$1,$3,$4]=$2
+  }
+  END {if (NR!=37) exit 1
+       for (n in sizes)
+         for (r=0; r<6; r++) if (used[n,order[n,r,0],order[n,r,1],order[n,r,2]]++) exit 1}' benchmarks/relay/samples.csv
 echo 'Public checks passed. Stand verification is a separate commit status.'

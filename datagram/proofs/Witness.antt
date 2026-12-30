@@ -12,6 +12,8 @@ from Rattle.rattler_datagram.specs use
 from Rattle.rattler_datagram.specs.Send use Split, append, begin
 from Rattle.rattler_datagram.specs.Options use all, fresh
 from Rattle.rattler_datagram.specs.Admission use source
+from Rattle.rattler_datagram.specs.Survey use base
+from Rattle.rattler_packet.specs use done6
 from native.List use set
 from Rattle.rattler_packet.specs use changed
 from Rattle.rattler_datagram.specs.Hop use notify
@@ -131,7 +133,7 @@ split4 = record {
     header = h4; body = body; copied = []; v4 = true; link = 0;
     framing = inl (omega, omega, refl, omega, omega, refl, (refl, refl), refl);
     family = refl; oversized = omega; split4 = λ _. refl; split6 = grind_qf;
-    firstUpper = grind_qf;
+    route6 = grind_qf; firstUpper = grind_qf;
     partition = refl; copying = λ _. all fresh; width = omega; assigned = grind_qf;
     nonempty = omega;
     complete = append {off = 8} {frames = [ a4 ]} 1 false b4
@@ -163,6 +165,11 @@ split6 = record {
     header = h6; body = data6; copied = []; v4 = false; link = 6;
     framing = inr (omega, omega, refl, refl, (refl, refl));
     family = refl; oversized = omega; split4 = grind_qf; split6 = grind_qf;
+    route6 = λ _. (40, record {
+        k = 253; rest = data6; trace = base; stop = grind_qf;
+        last = 253; suffix = data6; partial = false; used = 0; route = done6 grind_qf omega;
+        minimum = 0; bound = refl; prefix = grind_qf
+    }, grind_qf);
     firstUpper = grind_qf;
     partition = refl; copying = λ v. absurd (grind_qf v); width = omega; assigned = grind_qf;
     nonempty = omega;

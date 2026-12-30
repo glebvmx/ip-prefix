@@ -1,0 +1,96 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.List use
+    length, take, drop, get_or-drop, get_or-take, length-drop, length-take_of_le,
+    length-append, drop_left, get_or-append
+from std.List use ◌++◌
+from std.Bool use Bool, true, false
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌
+from std.Logic use inl, inr
+from Rattle.rattler_packet.specs use Walks, done6, Terminal, unique_walk
+from Rattle.rattler_datagram.specs.Wire use Bytes, byte, bytes_eq, Fragment
+from Rattle.rattler_datagram.specs.Extended use desc_at
+from Rattle.rattler_datagram.specs.Splice use Bridge
+from Rattle.rattler_datagram.specs.Upper use UpperOK
+from Rattle.rattler_datagram.specs.Survey use Scanned
+from Rattle.rattler_datagram.specs.Sections use Site, Pieces, cursor
+from Rattle.rattler_datagram.specs.Replay use Agrees, replay, Resume
+
+window : (raw : Bytes) (i n : ℕ) → i ≤ n → n ≤ length raw
+    → drop i (take n raw) ≡ take (n - i) (drop i raw)
+window raw i n before fits =
+    let len = length-drop i (take n raw) in
+    let total = length-take_of_le n raw fits in
+    let suffix = length-take_of_le (n - i) (drop i raw) (omega only (length-drop i raw, fits)) in
+    bytes_eq (drop i (take n raw)) (take (n - i) (drop i raw))
+        (omega only (len, total, suffix)) λ j lt.
+            get_or-drop i (take n raw) j 0
+            ∙ get_or-take n raw (i + j) 0 (omega only (before, len, total, lt))
+            ∙ sym (get_or-drop i raw j 0)
+            ∙ sym (get_or-take (n - i) (drop i raw) j 0 (omega only (len, total, lt)))
+
+-- Replay the headers to the right of the split against the exact
+-- prefix present in the first frame, ending at a complete upper header.
+tail : (h body : Bytes) (pos prev count link need : ℕ)
+    (a : Pieces (h ++ body) pos prev count link (length h))
+    → prev < pos → pos ≤ need → count ≤ 7 → Terminal (byte (h ++ body) prev)
+    → ((k : ℕ) → need ≤ pos + k → pos + k ≤ length (h ++ body)
+        → UpperOK (byte (h ++ body) prev) (take k (drop pos (h ++ body))))
+    → (n : ℕ) → need ≤ length h + n → n ≤ length body
+    → (last : ℕ) × (suffix : Bytes) × (used : ℕ)
+        × Walks (byte h link) (take n body) 8 (a.depth + 1) true last suffix false used
+        × UpperOK last suffix
+tail h body pos prev count link need a earlier minimum budget stop upper n enough fits =
+    let raw = h ++ body in
+    let m = length h + n in
+    let x = take m raw in
+    let room : m ≤ length raw = omega only (fits, length-append h body) in
+    let within : pos ≤ m = omega only (minimum, enough) in
+    let protocol = get_or-take m raw prev 0 (omega only (earlier, within)) in
+    let first = get_or-take m raw link 0 (omega only a.site.2)
+        ∙ get_or-append h body 0 link a.site.2 in
+    let input : drop (length h) x ≡ take n body =
+        grind only (window raw (length h) m omega room, drop_left h body) in
+    let suffix = drop pos x in
+    let agree : Agrees raw x pos prev =
+        (omega only (within, length-take_of_le m raw room), λ j lt _ _. get_or-take m raw j 0 (omega only (lt, within))) in
+    let f = desc_at x (length h) link in
+    let rest : Resume true x f pos prev count (byte x prev) suffix false (count + 1) =
+        (done6 (rw protocol stop) (omega only budget), λ bad. absurd (grind only bad)) in
+    let path = replay a.back x f (byte x prev) suffix false (count + 1) agree rest in
+    (byte x prev, suffix, count + 1,
+        grind only (first, input, path.0),
+        rw (protocol, window raw pos m within room) (upper (m - pos)
+            (omega only (within, enough)) (omega only (within, room))))
+
+-- Agreement at the end of the second traversal identifies the final
+-- protocol and remaining bytes from the first traversal. The two
+-- sections cover the same raw packet, with a new Fragment between them.
+pub join : (h body : Bytes) (link need : ℕ)
+    → 40 ≤ length (h ++ body)
+    → Scanned (length (h ++ body)) (byte (h ++ body) 6) (drop 40 (h ++ body)) link (length h) need
+    → Site (length h) link × Bridge h body link need
+join h body link need size scan =
+    let raw = h ++ body in
+    let c = cursor raw size scan.trace scan.route in
+    let a = c.pieces in
+    let stop = unique_walk c.rest (done6 scan.stop c.room) in
+    let at : length raw - length scan.suffix ≡ c.pos = rw stop.1 c.at in
+    let minimum : c.pos ≤ need = omega only (scan.bound, at) in
+    let upper : (k : ℕ) → need ≤ c.pos + k → c.pos + k ≤ length raw
+        → UpperOK (byte raw c.prev) (take k (drop c.pos raw)) = λ k enough fits.
+        rw (← c.bytes, ← c.next, ← stop.0, ← stop.1)
+           (scan.prefix k (omega only (enough, scan.bound, at)) (omega only (at, fits))) in
+    (a.site, record {
+        count = a.depth; room = omega only a.room;
+        lead = λ x f last suffix partial used fits marked equal walk locate.
+            let same : Agrees raw x (length h) link =
+                (fits, λ j lt diff pos.
+                   equal j lt diff (inr pos) ∙ sym (get_or-append h body 0 j lt)) in
+            let ok : Resume false x f (length h) link a.depth last suffix partial used =
+                (grind only (marked, walk), λ _. rw marked locate) in
+            let path = replay a.front x f last suffix partial used same ok in
+            (path.0, path.1 refl);
+        tail = tail h body c.pos c.prev c.count link need a c.ok.2 minimum c.room
+            (rw (← c.next) scan.stop) upper
+    })

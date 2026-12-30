@@ -23,7 +23,7 @@ func TestDriverFragmentDelivery(t *testing.T) {
 		{"IPv4/5", 5, fragmentCase{mtu: 68, size: 185, proto: 253, id: 0, first: first, copied: copied}},
 		{"IPv4/6", 6, fragmentCase{mtu: 68, size: 193, proto: 254, id: 0xffff, first: first, copied: copied}},
 		{"IPv6/5", 5, fragmentCase{v6: true, mtu: 93, size: 185, proto: 254, id: 0x8e73badc}},
-		{"IPv6/6", 6, fragmentCase{v6: true, hop: true, mtu: 93, size: 169, proto: 253, id: 0xcafe1234}},
+		{"IPv6/6", 6, fragmentCase{v6: true, repeated: chain6{{0, 8}}, mtu: 93, size: 169, proto: 253, id: 0xcafe1234}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in, out, parts := tc.reference()

@@ -19,12 +19,11 @@
 | Extended IPv6 reception | 0.5.0 | [Exact bounded walk](packet/specs/Walk.antt), [variable Fragment offset](datagram/specs/Extended.antt) and [reordered delivery with CE](datagram/proofs/ChainWitness.antt) |
 | One-hop delivery | 0.5.0 | [Forwarding and assembly commute under explicit conditions](datagram/specs/EndToEnd.antt), [Go comparison](oracle/relay_test.go) |
 | Skipped-bit lookup | 0.5.0 | [32 tables across four distributions](benchmarks/guarded/README.md). Retain the verified binary trie. |
+| IPv6 source through reassembly | 0.6.0 | [Every supported extension chain in any arrival order](datagram/specs/IPv6.antt), [exact byte example](datagram/proofs/SourceWitness.antt) |
+| IPv6 hop with extensions | 0.6.0 | [Eligibility, expiry and CE](datagram/specs/ChainFlight.antt), [relay proof](datagram/specs/ChainRelay.antt), [native measurements](benchmarks/relay/README.md) |
 
 ## Further work
 
-- Derive the variable-offset IPv6 receive conditions from the source
-  split, including extension headers before and after Fragment. Extend
-  one-hop equivalence to those chains.
 - Characterize successful source fragmentation from the original packet,
   ID and MTU, including exact first-header cutoffs.
 - Evaluate guarded descent in native Rattler. Require equivalence to
