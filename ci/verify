@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source ci/stand/toolchain
+source ci/rattle-tree
 exec 9>"${BAZEL_ROOT:?}/rattler-ip.lock"
 flock -n 9 || { echo 'another verification is running' >&2; exit 73; }
 test "$(go env GOVERSION)" = "go$GO_VERSION"
@@ -10,6 +11,7 @@ printf '%s  %s\n' "$BAZEL_SHA256" "$(command -v bazel)" | sha256sum -c --strict
 check_tools() {
     (cd "${RATTLE_ROOT:?}" && sha256sum --strict -c -) <ci/stand/compiler.sha256
 }
+check_rattle_tree
 check_tools
 ci/inputs | cmp - ci/stand/inputs.sha256
 ci/bazel --lockfile_mode=error //:rattler_ip //examples:consumer //driver:driver \
@@ -36,5 +38,6 @@ if grep -F -- '--- SKIP:' .work/tests.log; then exit 1; fi
 grep -E 'PASS: TestDriver|^ok' .work/tests.log
 go test ./oracle -run='^$' -fuzz='^FuzzDriver$' -fuzztime=30s -fuzzminimizetime=1s -parallel=1 | tee .work/fuzz.log
 ci/negative 9>&-
+check_rattle_tree
 ci/inputs | cmp - ci/stand/inputs.sha256
 sha256sum --strict -c ci/stand/proofs.sha256

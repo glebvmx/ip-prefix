@@ -51,8 +51,8 @@ suite and fuzzing, follow [stand verification](ci/README.md).
 
 At one million uniformly distributed host routes, median linear lookup took
 110.11 ms for IPv4 and 138.43 ms for IPv6 with Rattler's baseline backend.
-The corresponding Go medians were 2.85 and 4.08 ms. Both scans allocated
-zero heap objects. Table strides were 18 and 32 bytes respectively.
+The corresponding Go medians were 2.85 and 4.08 ms. Neither scan recorded
+heap allocations. Table strides were 18 and 32 bytes respectively.
 This reference implementation prioritizes verifiable behavior. See the
 [method](benchmarks/README.md), [all results](benchmarks/results/summary.csv)
 and [roadmap](ROADMAP.md), including the planned radix trie.

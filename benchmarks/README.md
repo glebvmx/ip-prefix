@@ -80,8 +80,12 @@ They do not establish a proof of correctness.
   Each trace must show one 4 KiB calibration allocation and the measured
   phase. Only the batch phase contributes to the reported count. The tracer
   rounds the batch's allocated bytes down to KiB. The resulting lower bound
-  differs by less than 1,024 bytes per batch. Without any allocation the exact
-  value is zero. Rattler samples reuse that trace's counts for all pairs.
+  differs by less than 1,024 bytes per batch. A zero records no observed
+  allocation calls. The tracer [ranks only positive traffic](https://github.com/glebvmx/rattler/blob/625e6aad8840fc38b11b022cb30f152ca87b94c8/rattle/tools/tracer/src/report.rt#L51-L60)
+  in the [heap table](https://github.com/glebvmx/rattler/blob/625e6aad8840fc38b11b022cb30f152ca87b94c8/rattle/tools/tracer/src/report/tables.rt#L63-L87).
+  The harness requests 100 rows for two named phases and treats a missing
+  heap row for the confirmed batch as zero. Only aggregate counts are
+  retained. Rattler samples reuse that trace's counts for all pairs.
   The instrumented copy has no machine-code correctness theorem.
 - `environment.txt` identifies the CPU, Go runtime, executables and probe
   list. Keep it with both CSV files and the release verification manifest.

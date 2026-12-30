@@ -38,8 +38,15 @@ ci/public
 ci/verify
 ```
 
-The verifier acquires a lock, checks pins and uses one Bazel job. It
-requires all four executable verdicts to match their corresponding
+The verifier acquires a lock, checks pins and uses one Bazel job.
+It reconstructs the Git tree of the entire Rattle source module before
+and after verification using a private temporary object store. The
+expected tree is `git rev-parse "$RATTLER_REV:rattle"` in the Rattler
+repository. Use a clean export, preserving executable bits and symlinks.
+Only the generated top-level `build/` is excluded. The compiler and AnTT
+in that directory have separate SHA-256 pins. Extra output links or
+untracked source files will change the tree and fail verification.
+The verifier requires all four executable verdicts to match their corresponding
 binaries byte for byte, checks the artifact hashes, runs the consumer
 and the full Go suite, then runs the differential fuzzer for 30 seconds.
 The fuzzer limits minimization of each new input to one second.

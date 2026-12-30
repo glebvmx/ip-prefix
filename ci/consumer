@@ -3,6 +3,10 @@
 # Use the actual release archive from outside the library workspace.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source ci/stand/toolchain
+source ci/rattle-tree
+check_rattle_tree
+(cd "${RATTLE_ROOT:?}" && sha256sum --strict -c -) <ci/stand/compiler.sha256
 archive=$(realpath "${1:?source archive}")
 expected=${2:?approved SHA-256}
 printf '%s  %s\n' "$expected" "$archive" | sha256sum --strict -c -
@@ -29,4 +33,5 @@ cmp bazel-bin/examples/consumer bazel-bin/examples/consumer.verdict
 test ! -s bazel-bin/examples/consumer.verdict.axioms
 cmp bazel-bin/external/rattle+/rattle "$RATTLE_ROOT/build/rattle"
 bazel-bin/examples/consumer
+check_rattle_tree
 echo "External consumer passed for $expected"

@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+# Reconstruct the Git tree of the module even for a source export without .git.
+check_rattle_tree() (
+    set -euo pipefail
+    local tmp actual
+    tmp=$(mktemp -d)
+    trap 'rm -rf -- "$tmp"' EXIT
+    export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+    unset GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+    git init -q --bare --object-format=sha1 "$tmp"
+    cd "${RATTLE_ROOT:?}"
+    export GIT_DIR="$tmp" GIT_WORK_TREE="$PWD"
+    git -c core.compression=0 add -f -- . ':(exclude,top)build'
+    actual=$(git write-tree)
+    echo "Rattler $RATTLER_REV rattle tree $actual"
+    if [[ "$actual" != "$RATTLE_TREE" ]]; then
+        echo "Rattler source mismatch, expected $RATTLE_TREE" >&2
+        exit 1
+    fi
+)

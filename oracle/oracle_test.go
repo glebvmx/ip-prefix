@@ -83,9 +83,18 @@ func TestAggregate(t *testing.T) {
 	}
 }
 
+func TestCoverSmallDomain(t *testing.T) {
+	checkSmallDomain(t, nil)
+}
+
+func TestDriverCoverSmallDomain(t *testing.T) {
+	d := startDriver(t)
+	checkSmallDomain(t, &d)
+}
+
 // Exhaust all subsets of eight adjacent host routes for each family. Check
 // exact membership, no extras outside the block and no mergeable siblings.
-func TestCoverSmallDomain(t *testing.T) {
+func checkSmallDomain(t *testing.T, d *driver) {
 	for _, s := range []string{"192.0.2.0/29", "2001:db8::/125"} {
 		block := netip.MustParsePrefix(s)
 		for subset := 0; subset < 256; subset++ {
@@ -96,6 +105,9 @@ func TestCoverSmallDomain(t *testing.T) {
 					table = append(table, netip.PrefixFrom(a, a.BitLen()))
 				}
 				a = a.Next()
+			}
+			if d != nil {
+				d.table(t, table, block.Addr())
 			}
 			out := Aggregate(table)
 			for i, p := range out {
