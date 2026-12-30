@@ -1,0 +1,83 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.List use length, take, drop, get_or-drop, get_or-take, length-drop, length-take_of_le, drop-drop
+from std.Bool use Bool, true, false, cond
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌
+from std.Logic use inl, inr, ◌⊎◌
+from Rattle.rattler_packet.specs use Link, Allowed, Walks, follow6
+from Rattle.rattler_datagram.specs.Wire use Bytes, byte, bytes_eq, Fragment
+from Rattle.rattler_datagram.specs.Sections use Section, Site, empty, through
+from Rattle.rattler_datagram.specs.Extended use Locate, later6
+
+-- The link at the end of the repeated section can be overwritten.
+-- Everything used by a preceding step, including the length and TLVs,
+-- must be identical to the source.
+abbrev pub Agrees : Bytes → Bytes → ℕ → ℕ → Type 0
+Agrees raw x pos link =
+    (pos ≤ length x) × ((j : ℕ) → j < pos → (j ≡ link → ⊥) → (j ≡ 6) ⊎ (40 ≤ j)
+         → byte x j ≡ byte raw j)
+
+abbrev depth : Bool → ℕ → ℕ
+depth after count = count + cond after 1 0
+
+-- Only the first byte of the final extension may have changed. Its
+-- option stream starts at byte two, strictly after the mutable field.
+options : (raw x h : Bytes) (i : ℕ) → 40 ≤ i → 8 ≤ length h
+    → h ≡ take (length h) (drop i raw) → Agrees raw x (i + length h) i
+    → drop 2 (take (length h) (drop i x)) ≡ drop 2 h
+options raw x h i room fits original same =
+    let b = take (length h) (drop i x) in
+    let len = length-take_of_le (length h) (drop i x) (omega only (same.0, length-drop i x)) in
+    bytes_eq (drop 2 b) (drop 2 h)
+      (omega only (length-drop 2 b, length-drop 2 h, len)) λ j lt.
+        let small : 2 + j < length h = omega only (lt, length-drop 2 b, len) in
+        let start = i + (2 + j) in
+        let eq = same.1 start (omega only small) omega (inr (omega only room)) in
+        get_or-drop 2 b j 0 ∙ get_or-take (length h) (drop i x) (2 + j) 0 small
+          ∙ get_or-drop i x (2 + j) 0 ∙ eq
+          ∙ sym (get_or-drop i raw (2 + j) 0)
+          ∙ sym (get_or-take (length h) (drop i raw) (2 + j) 0 small)
+          ∙ sym (ap (λ bytes. byte bytes (2 + j)) original)
+          ∙ sym (get_or-drop 2 h j 0)
+
+abbrev pub Resume : Bool → Bytes → Fragment → ℕ → ℕ → ℕ → ℕ → Bytes → Bool → ℕ → Type 0
+Resume after x f pos prev count last suffix partial used =
+    Walks (byte x prev) (drop pos x) 8 (depth after count) after last suffix partial used
+    × (after ≡ false → Locate x f prev (byte x prev) (drop pos x))
+
+-- Replay a source section backwards from a validated continuation.
+-- Before Fragment the continuation also records its exact location.
+-- After Fragment the walk has consumed one additional header.
+pub replay : {raw : Bytes} {after : Bool} {start field initial pos prev count : ℕ}
+    → Section raw after start field initial pos prev count
+    → (x : Bytes) (f : Fragment) (last : ℕ) (suffix : Bytes) (partial : Bool) (used : ℕ)
+    → Agrees raw x pos prev
+    → Resume after x f pos prev count last suffix partial used
+    → Resume after x f start field initial last suffix partial used
+replay empty x f last suffix partial used same ready = ready
+replay {raw = raw} {after = after}
+    (through {i = i} {prev = prev} {count = count} h prior site clean regular step ok)
+    x f last suffix partial used same ready =
+    let n = length h in
+    let k = byte x prev in
+    let chunk = take n (drop i x) in
+    let kind = same.1 prev (omega only site.2) (omega only site.2) site.1 in
+    let previous : Agrees raw x i prev = (omega only same.0, λ j lt _ field.
+         same.1 j (omega only lt) (omega only lt) field) in
+    let clean_x : k ≡ 44 → ⊥ = rw kind clean in
+    let space : n ≤ length (drop i x) = omega only (length-drop i x, same.0) in
+    let len = length-take_of_le n (drop i x) space in
+    let second : byte (drop i x) 1 ≡ byte (drop i raw) 1 =
+        get_or-drop i x 1 0 ∙ same.1 (i + 1) (omega only step.0) omega (inr (omega only site.0))
+        ∙ sym (get_or-drop i raw 1 0) in
+    let path : Link k (drop i x) (byte x i) chunk (drop (i + n) x) =
+        grind only (step, kind, len, space, second, get_or-drop i x 0 0, drop-drop n i x) in
+    let valid : Allowed k chunk (drop (i + n) x) 8 (depth after count) after =
+        (grind only ok.0, λ zero. grind only (kind, zero, ok.1 (sym kind ∙ zero), regular),
+         λ tlv. rw (options raw x h i site.0 step.0 step.2 same) (ok.2 (rw (← kind) tlv)),
+         λ bad. absurd (clean_x bad)) in
+    let walk = follow6 path valid (λ bad. absurd (clean_x bad))
+          (grind only (clean_x, ready.0)) in
+    let locate : after ≡ false → Locate x f prev k (drop i x) = λ before.
+         later6 clean_x path (grind only (ready.1 before, length-drop i x, previous.0)) in
+    replay prior x f last suffix partial used previous (walk, locate)

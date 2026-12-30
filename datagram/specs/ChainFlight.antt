@@ -1,0 +1,127 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌≤◌, ◌<◌, ◌+◌, ◌-◌, bit_or
+from native.Bool use eqb
+from native.List use length, take, drop, set, length-set, get_or-append, get_or-set-ne
+from std.Path use ◌≡◌, ap, sym, refl, ◌∙◌, subst
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use Bool, false, cond
+from std.Logic use inr, ◌⊎◌
+from Rattle.rattler_packet.specs use Eligible, ipv4, changed, Framed, counter
+from Rattle.rattler_datagram.specs.Wire use Bytes, byte, put16, wire, fragment_header
+from Rattle.rattler_datagram.specs.Send use Split, Cuts, begin, append
+from Rattle.rattler_datagram.specs.Offsets use size_put, keep
+from Rattle.rattler_datagram.specs.ChainBatch use wire6, block, ChainFrames
+from Rattle.rattler_datagram.specs.Delivery use code
+from Rattle.rattler_datagram.specs.Hop use notify
+from Rattle.rattler_datagram.specs.Relay use Hop, Flight
+
+-- A rule may choose each original frame independently. A Not-ECT
+-- frame always keeps its code. The only allowed change is to CE.
+abbrev pub mark6 : (Bytes → Bool) → Bytes → Bool
+mark6 rule x = cond (eqb (code false x) 0) false (rule x)
+
+abbrev pub fly6 : (Bytes → Bool) → Bytes → Bytes
+fly6 rule x = notify false (mark6 rule x) (changed x)
+
+abbrev pub flight6 : (Bytes → Bool) → List Bytes → List Bytes
+flight6 rule [] = []
+flight6 rule (x ∷ xs) = fly6 rule x ∷ flight6 rule xs
+
+-- Encoded Payload Length occupies bytes 4 and 5. Replacing a link
+-- either edits byte 6 or a later extension, never byte 7.
+unchanged : (h payload : Bytes) (link id off : ℕ) (more : Bool)
+    → 40 ≤ length h → ((link ≡ 6) ⊎ (40 ≤ link))
+    → byte (wire (fragment_header h false link id off more) payload false) 7 ≡ byte h 7
+unchanged h payload link id off more room site =
+    let count = length h + 8 + length payload - 40 in
+    let marked = set h link 44 in
+    let hdr = put16 marked 4 count in
+    let rest = block (byte h link) (bit_or off (cond more 1 0)) id ++ payload in
+    let fits : 4 + 2 ≤ length marked = omega only (room, length-set h link 44) in
+    ap (λ xs. byte xs 7) (wire6 h payload link id off more room)
+        ∙ get_or-append hdr rest 0 7 (omega only (room, length-set h link 44, size_put marked 4 count fits))
+        ∙ keep marked 4 count 7 fits (inr omega)
+        ∙ get_or-set-ne h link 7 44 0 (omega only site)
+
+abbrev Counters : ℕ → List Bytes → Type 0
+Counters ttl [] = Unit {0}
+Counters ttl (x ∷ xs) = (byte x 7 ≡ ttl) × Counters ttl xs
+
+push : (ttl : ℕ) (xs : List Bytes) (x : Bytes)
+    → Counters ttl xs → byte x 7 ≡ ttl → Counters ttl (xs ++ [ x ])
+push ttl [] x _ same = (same, tt)
+push ttl (y ∷ ys) x prior same = (prior.0, push ttl ys x prior.1 same)
+
+counters : {h body copied : Bytes} {link id mtu off : ℕ} {frames : List Bytes}
+    → Cuts h body copied false link mtu id off frames
+    → 40 ≤ length h → ((link ≡ 6) ⊎ (40 ≤ link))
+    → Counters (byte h 7) frames
+counters begin _ _ = tt
+counters {h = h} {body = body} {link = link} {id = id}
+    (append {off = off} {frames = xs} n more x prior _ _ _ _ _ _ _ emitted) room site =
+    let part = drop off (take (off + n) body) in
+    push (byte h 7) xs x (counters prior room site)
+        (rw emitted (unchanged h part link id off more room site))
+
+abbrev pub marked_hop6 : (rule : Bytes → Bool) (x : Bytes)
+    → Eligible x → Hop false x (fly6 rule x)
+marked_hop6 rule x valid = record {
+    accepted = valid; check = grind_qf; ce = mark6 rule x;
+    permitted = grind_qf; bytes = refl
+}
+
+-- For every frame, the source Hop Limit and the checked IPv6
+-- envelope together establish packet.forward's success criterion.
+flight : (at link ttl : ℕ) (xs : List Bytes) (rule : Bytes → Bool)
+    → ChainFrames at link xs → Counters ttl xs → 1 < ttl
+    → Flight false xs (flight6 rule xs)
+flight at link ttl [] rule _ _ _ = tt
+flight at link ttl (x ∷ xs) rule frames same enough =
+    let frame = frames.0.frame in
+    let version : ipv4 x ≡ false = grind only frame.3 in
+    let valid : Eligible x =
+        (inr frame, grind only (version, same.0, enough), grind only version) in
+    (marked_hop6 rule x valid, flight at link ttl xs rule frames.1 same.1 enough)
+
+source_counters : {input : Bytes} {mtu id : ℕ} {frames : List Bytes}
+    (s : Split input mtu id frames)
+    → s.v4 ≡ false → 40 ≤ length s.header → ((s.link ≡ 6) ⊎ (40 ≤ s.link))
+    → Counters (byte input 7) frames
+source_counters {mtu = mtu} {id = id} {frames = frames} s v6 room site =
+    let h = s.header in
+    let body = s.body in
+    let history = subst (λ v. Cuts h body s.copied v s.link mtu id (length body) frames)
+        v6 s.complete in
+    let original = sym (ap (λ x. byte x 7) s.partition)
+        ∙ get_or-append h body 0 7 (omega only room) in
+    rw original (counters history room site)
+
+pub all_hops : {input : Bytes} {mtu id : ℕ} {frames : List Bytes}
+    (s : Split input mtu id frames) (rule : Bytes → Bool)
+    → s.v4 ≡ false → 40 ≤ length s.header → ((s.link ≡ 6) ⊎ (40 ≤ s.link))
+    → ChainFrames (length s.header) s.link frames → 1 < byte input 7
+    → Flight false frames (flight6 rule frames)
+all_hops {input = input} {frames = frames} s rule v6 room site supported live =
+    flight (length s.header) s.link (byte input 7) frames rule supported
+        (source_counters s v6 room site) live
+
+-- For Hop Limit zero or one, all sender frames satisfy the exact
+-- precondition for packet.forward to return Expired without mutation.
+abbrev pub ExpiredFrames : List Bytes → Type 0
+ExpiredFrames [] = Unit {0}
+ExpiredFrames (x ∷ xs) = (Framed x × (counter x ≤ 1)) × ExpiredFrames xs
+
+expired : (at link ttl : ℕ) (xs : List Bytes)
+    → ChainFrames at link xs → Counters ttl xs → ttl ≤ 1 → ExpiredFrames xs
+expired at link ttl [] _ _ _ = tt
+expired at link ttl (x ∷ xs) frames same low =
+    let frame = frames.0.frame in
+    ((inr frame, grind only (frame.3, same.0, low)), expired at link ttl xs frames.1 same.1 low)
+
+pub expired6 : {input : Bytes} {mtu id : ℕ} {frames : List Bytes}
+    (s : Split input mtu id frames)
+    → s.v4 ≡ false → 40 ≤ length s.header → ((s.link ≡ 6) ⊎ (40 ≤ s.link))
+    → ChainFrames (length s.header) s.link frames → byte input 7 ≤ 1 → ExpiredFrames frames
+expired6 {input = input} {frames = frames} s v6 room site supported low =
+    expired (length s.header) s.link (byte input 7) frames supported
+        (source_counters s v6 room site) low

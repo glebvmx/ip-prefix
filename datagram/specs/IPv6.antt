@@ -1,0 +1,96 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from native.List use length, length-append, drop, get_elem?-eq-get_or
+from std.List use List, [], ◌∷◌, ◌++◌, Permᴰ
+from std.Bool use Bool, false
+from std.Logic use inl, inr
+from std.Path use ◌≡◌, ap, refl, sym, ◌∙◌
+from Rattle.rattler_packet.specs use Eligible, ipv4, changed
+from Rattle.rattler_datagram.specs.Wire use Bytes, byte, mask
+from Rattle.rattler_datagram.specs.Send use Split
+from Rattle.rattler_datagram.specs.Transit use no_frames
+from Rattle.rattler_datagram.specs.Sections use Site
+from Rattle.rattler_datagram.specs.Join use join
+from Rattle.rattler_datagram.specs.ChainFrame use frames6
+from Rattle.rattler_datagram.specs.ChainBatch use ChainFrames, plan6, at6, batch6, recovered6
+from Rattle.rattler_datagram.specs.ChainRelay use relay6, whole_controls, relayed6
+from Rattle.rattler_datagram.specs.ChainFlight use
+    all_hops, fly6, flight6, mark6, marked_hop6, expired6, ExpiredFrames
+from Rattle.rattler_datagram.specs.Relay use reorder, Flight
+from Rattle.rattler_datagram.specs.Hop use notify
+from Rattle.rattler_datagram.specs.Delivery use arrived, Arrivals, Journey, marked
+
+-- The entire wire precondition follows from the successful sender
+-- contract. There is no extra assumption on an emitted frame.
+pub source : {input : Bytes} {mtu id : ℕ} {frames : List Bytes}
+    (s : Split input mtu id frames) → ipv4 input ≡ false →
+    Site (length s.header) s.link × (length s.header + length s.body ≤ 65575)
+      × ChainFrames (length s.header) s.link frames
+source {input = input} s v =
+    let h = s.header in
+    let b = s.body in
+    let version = s.family ∙ v in
+    let scan = s.route6 version in
+    elim s.framing [
+       | inl four ↦ absurd (grind only (v, four.0, four.3, four.5,
+            get_elem?-eq-get_or input 0 {n = 0} (omega only (four.0, four.3))))
+       | inr six ↦
+          let len = ap length s.partition in
+          let ready = join h b s.link scan.0 (omega only (len, six.0))
+              (rw s.partition scan.1) in
+          let at = ready.0 in
+          (at, omega only (len, length-append h b, six.1),
+             frames6 s version ready.1 scan.2 at.0 at.1 at.2)
+    ]
+
+-- reassemble.delivered yields the exact original input for every
+-- permutation. This includes arbitrary pre- and post-Fragment chains.
+pub receive : {input : Bytes} {mtu id : ℕ} {frames batch : List Bytes}
+    → Split input mtu id frames → ipv4 input ≡ false → Permᴰ frames batch
+    → (j : Journey) × Arrivals j batch × (arrived j ≡ input)
+receive {frames = []} s v order = absurd (omega only (no_frames s.complete refl, s.nonempty))
+receive {id = id} {frames = x ∷ xs} s v order =
+    let ready = source s v in
+    let at = ready.0 in
+    let p = plan6 s.header s.body s.link id (x ∷ xs) in
+    let j = at6 p (length s.header) s.link (eqb p.ecn (mask false)) in
+    let a = batch6 x xs s (s.family ∙ v) at.0 at.1 at.2 ready.1 ready.2 in
+    (j, reorder j order a.2, recovered6 x xs s (s.family ∙ v) at.0 at.1 at.2)
+
+-- A mark rule selects original fragments. mark6 suppresses marking on
+-- Not-ECT. Both the whole packet and every emitted fragment can advance
+-- when the original Hop Limit exceeds one. The final CE bit comes from
+-- the entire arrival list, regardless of which frame arrives first.
+pub forward : {input : Bytes} {mtu id : ℕ} {frames batch : List Bytes}
+    → Split input mtu id frames → ipv4 input ≡ false → 1 < byte input 7
+    → (rule : Bytes → Bool) → Permᴰ (flight6 rule frames) batch
+    → Eligible input × Flight false frames (flight6 rule frames)
+      × (j : Journey) × Arrivals j batch
+      × (arrived j ≡ notify false (marked false batch) (changed input))
+forward {frames = []} s v live rule order = absurd (omega only (no_frames s.complete refl, s.nonempty))
+forward {id = id} {frames = x ∷ xs} {batch = batch} s v live rule order =
+    let ready = source s v in
+    let site = ready.0 in
+    let at = length s.header in
+    let version = s.family ∙ v in
+    let p = plan6 s.header s.body s.link id (x ∷ xs) in
+    let ce = eqb p.ecn (mask false) in
+    let a = batch6 x xs s version site.0 site.1 site.2 ready.1 ready.2 in
+    let eq = recovered6 x xs s version site.0 site.1 site.2 in
+    let hops = all_hops s rule version site.0 site.1 ready.2 live in
+    let first = marked_hop6 rule x hops.0.accepted in
+    let y = fly6 rule x in
+    let ys = flight6 rule xs in
+    let ok = whole_controls p at s.link ce x y xs first a.0 site.0 site.1 a.2 ready.2 a.1 in
+    let result = relay6 p at s.link ce x y xs ys batch first hops.1 a.0 site.0 site.1
+        a.2 ready.2 a.1 order ok.0 ok.1 in
+    (rw (← eq) ok.0, hops, relayed6 p at s.link (mark6 rule x) (y ∷ ys), result.0,
+        result.1 ∙ ap (λ raw. notify false (marked false batch) (changed raw)) eq)
+
+pub expire : {input : Bytes} {mtu id : ℕ} {frames : List Bytes}
+    → Split input mtu id frames → ipv4 input ≡ false → byte input 7 ≤ 1
+    → ExpiredFrames frames
+expire s v low =
+    let ready = source s v in
+    expired6 s (s.family ∙ v) ready.0.0 ready.0.1 ready.2 low

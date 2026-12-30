@@ -1,0 +1,110 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌, refl
+from std.Bool use Bool, true, false
+from std.List use [], ◌∷◌, ◌++◌, Permᴰ
+use std.List.Permᴰ
+from std.Logic use inr
+from native.Bool use eqb
+from Rattle.rattler_packet.specs use Eligible, done6, follow6
+from Rattle.rattler_datagram.specs.Wire use Bytes, byte
+from Rattle.rattler_datagram.specs.Upper use upper_prefix
+from Rattle.rattler_datagram.specs.Survey use base, advance, Scanned
+from Rattle.rattler_datagram.specs.Send use Split, begin, append
+from Rattle.rattler_datagram.specs.Delivery use Journey, Arrivals, arrived
+from Rattle.rattler_datagram.specs.Relay use Flight
+from Rattle.rattler_datagram.specs.ChainFlight use ExpiredFrames
+from Rattle.rattler_datagram.specs.IPv6 use receive, forward, expire
+
+-- A small synthetic MTU makes the first aligned span end exactly
+-- after the UDP header. There are 81 source bytes and 80 bytes of MTU.
+-- Before insertion the link at 48 points to Destination Options.
+abbrev endpoints : Bytes
+endpoints = [ 32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+              32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2 ]
+
+abbrev hop : Bytes
+hop = [ 43, 0, 1, 4, 0, 0, 0, 0 ]
+
+abbrev routing : ℕ → Bytes
+routing next = [ next, 0, 253, 0, 0, 0, 0, 0 ]
+
+abbrev dest : Bytes
+dest = [ 17, 0, 1, 4, 0, 0, 0, 0 ]
+
+abbrev udp : Bytes
+udp = [ 48, 57, 0, 53, 0, 17, 90, 213 ]
+
+abbrev tail : Bytes
+tail = [ 1, 2, 3, 4, 5, 6, 7, 8, 9 ]
+
+abbrev body : Bytes
+body = dest ++ udp ++ tail
+
+abbrev header : ℕ → ℕ → ℕ → ℕ → Bytes
+header tc size hops next = [ 96, tc, 0, 0, 0, size, 0, hops ] ++ endpoints ++ hop ++ routing next
+
+abbrev pub input : ℕ → Bytes
+input hops = header 32 41 hops 60 ++ body
+
+-- The Fragment header at 56 carries Next Header 60 and ID 0x12345678.
+abbrev pub first : ℕ → Bytes
+first hops = header 32 40 hops 44 ++ [ 60, 0, 0, 1, 18, 52, 86, 120 ] ++ dest ++ udp
+
+abbrev pub last : ℕ → ℕ → Bytes
+last tc hops = header tc 33 hops 44 ++ [ 60, 0, 0, 16, 18, 52, 86, 120 ] ++ tail
+
+scan : Scanned 81 0 (hop ++ routing 60 ++ body) 48 56 72
+scan = record {
+    k = 17; rest = udp ++ tail;
+    trace = advance {k = 60} {next = 17} {xs = body} {h = dest} {t = udp ++ tail}
+        (advance {k = 43} {next = 60} {xs = routing 60 ++ body} {h = routing 60} {t = body}
+            (advance {k = 0} {next = 43} {xs = hop ++ routing 60 ++ body}
+                {h = hop} {t = routing 60 ++ body} base grind_qf grind_qf)
+            grind_qf grind_qf)
+        grind_qf grind_qf;
+    stop = grind_qf; last = 17; suffix = udp ++ tail; partial = false; used = 3;
+    route = follow6 {next = 43} {hdr = hop} {rest = routing 60 ++ body}
+        grind_qf grind_qf grind_qf
+        (follow6 {next = 60} {hdr = routing 60} {rest = body}
+            grind_qf grind_qf grind_qf
+            (follow6 {next = 17} {hdr = dest} {rest = udp ++ tail}
+                grind_qf grind_qf grind_qf (done6 grind_qf omega)));
+    minimum = 8; bound = refl;
+    prefix = λ n. upper_prefix 17 (udp ++ tail) 8 n grind_qf
+}
+
+-- Instantiate the sender postcondition directly on the stated bytes.
+pub emitted : (hops : ℕ) → hops < 256 →
+    Split (input hops) 80 305419896 [ first hops, last 32 hops ]
+emitted hops _ = record {
+    header = header 32 41 hops 60; body = body; copied = []; v4 = false; link = 48;
+    partition = refl; framing = inr (omega, omega, refl, refl, (refl, refl));
+    family = refl; oversized = omega; split4 = grind_qf;
+    split6 = λ _ stop. absurd (stop.0 refl);
+    route6 = λ _. (72, scan, grind_qf);
+    firstUpper = λ _ stop. absurd (stop.0 refl);
+    copying = λ v. absurd (grind_qf v); width = omega; assigned = grind_qf;
+    nonempty = omega;
+    complete = append {off = 16} {frames = [ first hops ]} 9 false (last 32 hops)
+        (append {off = 0} {frames = []} 16 true (first hops) begin
+            omega refl omega grind_qf grind_qf grind_qf omega refl)
+        omega refl omega grind_qf grind_qf grind_qf omega refl
+}
+
+pub backwards :
+    (j : Journey) × Arrivals j [ last 32 64, first 64 ] × (arrived j ≡ input 64)
+backwards = receive (emitted 64 omega) refl (Permᴰ.swap refl refl)
+
+-- Select only the noninitial offset. That marked frame arrives first.
+abbrev select : Bytes → Bool
+select x = eqb (byte x 59) 16
+
+pub congested :
+    Eligible (input 64) × Flight false [ first 64, last 32 64 ] [ first 63, last 48 63 ]
+    × (j : Journey) × Arrivals j [ last 48 63, first 63 ]
+    × (arrived j ≡ header 48 41 63 60 ++ body)
+congested = forward (emitted 64 omega) refl omega select (Permᴰ.swap refl refl)
+
+pub expired : (hops : ℕ) → hops ≤ 1 → ExpiredFrames [ first hops, last 32 hops ]
+expired hops low = expire (emitted hops omega) refl low

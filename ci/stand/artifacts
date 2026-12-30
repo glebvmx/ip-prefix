@@ -27,3 +27,5 @@ fragments/check/fragment_check.theorem
 fragments/check/fragment_check.verdict
 bench_rt/construction/construction.theorem
 bench_rt/construction/construction.verdict
+bench_rt/relay/relay.theorem
+bench_rt/relay/relay.verdict

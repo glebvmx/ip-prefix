@@ -7,6 +7,8 @@ pub mod Batch
 pub from Batch use *
 pub mod Upper
 pub from Upper use *
+pub mod Survey
+pub from Survey use *
 pub mod Send
 pub from Send use *
 pub mod Read
@@ -15,6 +17,7 @@ pub mod Order
 pub from Order use *
 pub mod Offsets
 pub mod Extended
+pub mod Splice
 pub from Extended use *
 pub mod Delivery
 pub from Delivery use *
@@ -27,3 +30,11 @@ pub mod ReadHop
 pub mod Whole
 pub mod Relay
 pub mod EndToEnd
+pub mod Sections
+pub mod Replay
+pub mod Join
+pub mod ChainBatch
+pub mod ChainFrame
+pub mod ChainRelay
+pub mod ChainFlight
+pub mod IPv6

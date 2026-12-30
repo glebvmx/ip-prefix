@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"net/netip"
 	"slices"
 	"testing"
 )
@@ -74,7 +75,12 @@ func relayPath(t *testing.T, d driver, tc fragmentCase, payload []byte, hops, co
 	var forwarded [4][]byte
 	for i := range forwarded {
 		n := binary.BigEndian.Uint32(raw)
-		forwarded[i] = relayForward(t, d, raw[4:4+n])
+		frame := raw[4 : 4+n]
+		if tc.v6 {
+			// Only fragment zero traverses the extensions after Fragment.
+			d.check(t, opWalk, frame, 0, walkPayload(frame[6], frame[40:]))
+		}
+		forwarded[i] = relayForward(t, d, frame)
 		raw = raw[4+n:]
 	}
 	whole := relayForward(t, d, in)
@@ -92,6 +98,27 @@ func relayPath(t *testing.T, d driver, tc fragmentCase, payload []byte, hops, co
 		t.Fatal("forwarding the restored batch differs from forwarding the original with the assigned ID")
 	}
 	return baseline, forwarded
+}
+
+// The sender reply already matched the Go wire image. Change one field
+// of a noninitial fragment without changing its length or walkability.
+func relayRejectForeign(t *testing.T, d driver, tc fragmentCase, frames [4][]byte) {
+	t.Helper()
+	at := 40 + tc.repeated.length()
+	second := frames[1]
+	for _, pos := range []int{8, 24, at, at + 4, at + 2} {
+		bad := bytes.Clone(second)
+		if pos == at+2 {
+			// Move the second span into the first by one offset unit.
+			word := binary.BigEndian.Uint16(bad[pos:])
+			binary.BigEndian.PutUint16(bad[pos:], word-8)
+		} else {
+			bad[pos] ^= 1 // source, destination, Fragment Next Header or ID
+		}
+		d.check(t, opWalk, bad, 0, walkPayload(bad[6], bad[40:]))
+		frames[1] = bad
+		d.check(t, opReassemble, fragmentFrames(frames[:]...), 1, nil)
+	}
 }
 
 // Apply network marks after the hop, including to noninitial fragments.
@@ -136,6 +163,9 @@ func TestDriverFragmentRelay(t *testing.T) {
 						if hops <= 1 {
 							return // whole and every fragment expired
 						}
+						if tc.v6 && hops == 64 && code == 0 {
+							relayRejectForeign(t, d, tc, pieces)
+						}
 						relayBatch(t, d, pieces, 0, 0, whole)
 						switch code {
 						case 1, 2: // ECT(1), ECT(0)
@@ -154,19 +184,6 @@ func TestDriverFragmentRelay(t *testing.T) {
 					})
 				}
 			}
-			if tc.hop {
-				// One byte less forces the first span below the complete
-				// transport header. Check rejection at both endpoints.
-				tc.mtu--
-				in, _, bad := tc.referencePayload(payload)
-				d.check(t, opFragment, fragmentRequest(tc.mtu, tc.id, in), 1, nil)
-				for i, p := range bad {
-					bad[i] = relayForward(t, d, p)
-				}
-				d.check(t, opReassemble, fragmentFrames(bad...), 1, nil)
-				slices.Reverse(bad)
-				d.check(t, opReassemble, fragmentFrames(bad...), 1, nil)
-			}
 		})
 	}
 	data := func(size int) []byte {
@@ -184,32 +201,123 @@ func TestDriverFragmentRelay(t *testing.T) {
 		copied: []byte{0x94, 4, 0, 0, 0x9e, 3, 42, 0}}, udp)
 	run("IPv6-opaque", fragmentCase{v6: true, proto: 254, mtu: 1280, id: 0xffffffff}, data(3697))
 
-	// Hop-by-Hop precedes Fragment. Destination Options and the upper
-	// header follow it and must both fit in the first aligned span.
-	// Only header extents are in scope, including TCP and DCCP options.
-	for _, upper := range []struct {
-		name  string
-		proto byte
-		size  int
+	// The fixtures exercise structural extents and noncanonical ordering.
+	// AH authentication and routing policy are outside the test.
+	hop, dest := chain6{{0, 8}}, chain6{{60, 8}}
+	for _, test := range []struct {
+		name          string
+		before, after chain6
+		proto         byte
+		size          int
 	}{
-		{"UDP", 17, 8}, {"ICMPv6", 58, 8}, {"UDP-Lite", 136, 8},
-		{"SCTP", 132, 12}, {"TCP", 6, 24}, {"DCCP", 33, 28},
+		{"extensions-UDP", hop, dest, 17, 8},
+		{"extensions-ICMPv6", hop, dest, 58, 8},
+		{"extensions-UDP-Lite", hop, dest, 136, 8},
+		{"extensions-SCTP", hop, dest, 132, 12},
+		{"extensions-TCP", hop, dest, 6, 24},
+		{"extensions-DCCP", hop, dest, 33, 28},
+		{"direct-TCP", nil, nil, 6, 24},
+		{"direct-SCTP", nil, nil, 132, 12},
+		{"dest-routing", chain6{{60, 16}, {43, 24}}, dest, 6, 60},
+		{"hop-routing", chain6{{0, 16}, {43, 8}}, chain6{{51, 16}, {60, 16}}, 132, 12},
+		{"seven-mixed", chain6{{0, 8}, {60, 16}, {51, 16}, {43, 24}},
+			chain6{{51, 32}, {60, 8}, {60, 16}}, 6, 20},
+		{"seven-before", chain6{{0, 16}, {60, 8}, {43, 24}, {60, 24}, {51, 16}, {60, 8}, {43, 8}},
+			nil, 6, 32},
+		{"seven-after", nil, chain6{{51, 16}, {60, 8}, {60, 16}, {51, 24}, {60, 24}, {51, 32}, {60, 8}},
+			17, 8},
 	} {
-		room := 8 + (upper.size+7)/8*8
+		next, suffix := test.after.encode(test.proto)
+		room := len(suffix) + (test.size+7)/8*8
 		body := data(3*room + 1)
-		copy(body, []byte{upper.proto, 0, 1, 4, 0, 0, 0, 0})
-		h := body[8:]
-		clear(h[:upper.size])
-		switch upper.proto {
+		copy(body, suffix)
+		h := body[len(suffix):]
+		clear(h[:test.size])
+		switch test.proto {
 		case 17:
 			binary.BigEndian.PutUint16(h[4:], uint16(len(h)))
 		case 6:
-			h[12] = byte(upper.size/4) << 4
+			h[12] = byte(test.size/4) << 4
 		case 33:
-			h[4], h[8] = byte(upper.size/4), 5 // Data, extended sequence number
+			h[4], h[8] = byte(test.size/4), 5 // Data, extended sequence number
 		}
-		run("IPv6-extensions-"+upper.name, fragmentCase{
-			v6: true, hop: true, proto: 60, mtu: 56 + room, id: 0xfedc1234,
-		}, body)
+		tc := fragmentCase{
+			v6: true, repeated: test.before, proto: next,
+			mtu: 48 + test.before.length() + room, id: 0xfedc1234,
+		}
+		run("IPv6-"+test.name, tc, body)
+		t.Run("boundary-"+test.name, func(t *testing.T) {
+			// One byte less rounds the first span below the required
+			// header length. Check rejection at both endpoints.
+			tc.mtu--
+			in, _, bad := tc.referencePayload(body)
+			d.check(t, opFragment, fragmentRequest(tc.mtu, tc.id, in), 1, nil)
+			for i, p := range bad {
+				bad[i] = relayForward(t, d, p)
+			}
+			d.check(t, opReassemble, fragmentFrames(bad...), 1, nil)
+			slices.Reverse(bad)
+			d.check(t, opReassemble, fragmentFrames(bad...), 1, nil)
+
+			// A single spare byte can change the final span.
+			tc.mtu += 2
+			in, out, parts := tc.referencePayload(body)
+			raw := relayReply(t, d, opFragment, fragmentRequest(tc.mtu, tc.id, in), fragmentFrames(parts...))
+			d.check(t, opReassemble, raw, 0, out)
+		})
 	}
+}
+
+// Feed the explicit bytes of datagram/proofs/SourceWitness.antt to
+// the compiled sender and both forwarding paths. The mathematical
+// witness starts from Split, so test that this split really occurs.
+func TestDriverIPv6SourceWitness(t *testing.T) {
+	d := startDriver(t)
+	tc := fragmentCase{
+		v6: true, repeated: chain6{{0, 8}, {43, 8}}, proto: 60, mtu: 80, id: 0x12345678,
+	}
+	body := []byte{
+		17, 0, 1, 4, 0, 0, 0, 0,
+		48, 57, 0, 53, 0, 17, 90, 213,
+		1, 2, 3, 4, 5, 6, 7, 8, 9,
+	}
+	in, _, parts := tc.referencePayload(body)
+	dst := netip.MustParseAddr("2001:db8::2")
+	if len(in) != 81 || len(parts) != 2 || len(parts[0]) != 80 || len(parts[1]) != 73 {
+		t.Fatal("unexpected split for the source witness")
+	}
+	for _, hops := range []byte{0, 1, 64} {
+		for _, p := range [][]byte{in, parts[0], parts[1]} {
+			p[1], p[7] = 0x20, hops
+			copy(p[24:40], dst.AsSlice())
+		}
+		d.check(t, opFragment, fragmentRequest(79, tc.id, in), 1, nil)
+		raw := relayReply(t, d, opFragment, fragmentRequest(tc.mtu, tc.id, in), fragmentFrames(parts...))
+		first, last := raw[4:84], raw[88:]
+		restored := relayReply(t, d, opReassemble, fragmentFrames(last, first), in)
+		whole := relayForward(t, d, restored)
+		a, b := relayForward(t, d, first), relayForward(t, d, last)
+		if hops == 64 {
+			whole[1], b[1] = 0x30, 0x30
+			d.check(t, opReassemble, fragmentFrames(b, a), 0, whole)
+		}
+	}
+}
+
+func TestDriverIPv6ChainBudget(t *testing.T) {
+	d := startDriver(t)
+	// Eight headers fit the general walk. A source split needs one slot
+	// left for Fragment, so the resulting nine-header chain must fail.
+	next, suffix := (chain6{{51, 16}, {60, 8}, {60, 16}, {51, 24}, {60, 8}}).encode(253)
+	tc := fragmentCase{
+		v6: true, repeated: chain6{{0, 8}, {60, 16}, {43, 24}}, proto: next, id: 0x10203040,
+	}
+	tc.mtu = 48 + tc.repeated.length() + len(suffix)
+	body := append(suffix, make([]byte, len(suffix))...)
+	in, _, parts := tc.referencePayload(body)
+	d.check(t, opWalk, in, 0, walkPayload(in[6], in[40:]))
+	d.check(t, opFragment, fragmentRequest(tc.mtu, tc.id, in), 1, nil)
+	d.check(t, opWalk, parts[0], 1, nil)
+	d.check(t, opWalk, parts[1], 0, walkPayload(parts[1][6], parts[1][40:]))
+	d.check(t, opReassemble, fragmentFrames(parts...), 1, nil)
 }

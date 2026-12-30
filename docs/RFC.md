@@ -1,4 +1,4 @@
-# RFC coverage in 0.5.0
+# RFC coverage in 0.6.0
 
 Coverage includes address, prefix and packet operations. Each row states what
 can be checked today. [Proof inventory](../PROOFS.md) · [Test cases](../oracle/differential_test.go)
@@ -65,27 +65,32 @@ proves both arrival orders for a concrete pair with Hop-by-Hop, Routing,
 Fragment at byte 56, Destination Options and UDP. It specifies all 73
 reassembled bytes with and without CE on the final fragment.
 
-**One forwarded hop.** [Source admission](../datagram/specs/Admission.antt)
-derives the receiver conditions from a successful split for IPv4 including
-options and for IPv6 whose base Next Header is terminal to `walk`.
-The [end-to-end theorem](../datagram/specs/EndToEnd.antt) uses the
-[forwarding contracts](../packet/README.md) for every fragment and the
-unforwarded reassembly of the same family. Given one successful hop on
-each, [permitted external CE marks](../datagram/specs/Relay.antt) and
-delivery of each fragment exactly once, the resulting bytes equal one
-hop on that whole datagram with CE if any arrival carries CE. The whole
-IPv4 datagram uses the assigned ID. This theorem excludes IPv6 sources
-whose base Next Header names an extension traversed by `walk`.
-Queue policy and the external marker remain outside the library.
+**One forwarded hop.** [IPv4 source admission](../datagram/specs/Admission.antt)
+includes copied options. The [IPv4 comparison](../datagram/specs/EndToEnd.antt)
+uses the restored packet with its assigned ID and the forwarding and
+checksum premises. For [IPv6](../datagram/specs/IPv6.antt), every successful
+split suffices to derive the receive conditions above. The seven-step
+source walk reserves a step for Fragment. The repeated prefix ends
+after the last Routing header, otherwise after Hop-by-Hop if present,
+otherwise at the base header. The first frame retains the remaining
+extensions and the supported upper-layer header.
+
+With IPv6 Hop Limit greater than one, every frame and the original are
+eligible to advance. At zero or one all frames expire. After one hop
+and any permitted external CE marks, delivery of every frame exactly
+once in any order yields the once-forwarded whole packet with CE if
+any arrival carries CE. The theorem models structural traversal.
+Routing actions, option processing, authentication and queue policy
+belong to the caller.
 
 ## Differential evidence
 
-The [Go relay suite](../oracle/relay_test.go) feeds actual sender output
-through the packet driver and applies CE in Go. It compares all 24 orders
-of four fragments across nine cases, including six IPv6 chains with
-Hop-by-Hop before Fragment and Destination Options after it. It exercises
-all four ECN values, expiry, marks on any subset of ECT fragments,
-inconsistent Not-ECT mixtures and an MTU one byte below the first-header
-boundary. These cases test the combined path for longer IPv6 chains.
-Deployment, routing decisions and transport semantics remain outside
-this evidence.
+The [Go relay suite](../oracle/relay_test.go) sends actual sender output
+through the packet driver and applies CE in Go. Sixteen fixtures include
+two IPv4 packets, three direct IPv6 packets and eleven IPv6 chains.
+The suite exercises five hop counts, all four ECN values, all 24 orders
+of four live fragments, every subset of marks on ECT traffic and
+inconsistent Not-ECT mixtures. Thirteen fixtures exercise the first-header
+MTU boundary and both adjacent values. Synthetic chains test traversal
+limits including seven extensions before, after or across Fragment.
+These tests make no claim about deployment or transport semantics.

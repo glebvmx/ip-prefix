@@ -11,11 +11,42 @@ from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
 from std.Bool use Bool, false
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Path use ◌≡◌, refl
+from Rattle.rattler_datagram.specs.Survey use Scanned, FirstRoom, base, advance
 from native.List use length, drop, drop_left
 from Rattle.rattler_datagram.specs.Wire use Bytes, wire, fragment_header, byte
 from Rattle.rattler_datagram.specs.Send use FirstPayload, Cuts, template
 from Rattle.rattler_datagram.specs.Offsets use read6
 from Rattle.rattler_datagram.specs.Transit use no_frames
+
+pub layout6-loop-protocol-init {𝓁} : goals.layout6-loop-protocol-init-goal {𝓁}
+layout6-loop-protocol-init h = (grind_qf, grind_qf,
+    rw (h.next_header-protocol.ensures.value, h.payload-rest.ensures.value) base)
+
+pub layout6-loop-protocol-preserved {𝓁} : goals.layout6-loop-protocol-preserved-goal {𝓁}
+layout6-loop-protocol-preserved h =
+    let e = h.in-Some.field-0 in
+    let step = advance h.loop-protocol.invariant.2 h.if-protocol-eq44.is
+         (h.extension.ensures.link e grind_qf) in
+    (grind, grind, grind_qf step)
+
+pub layout6-returns-clause-survey {𝓁} : goals.layout6-returns-clause-survey-goal {𝓁}
+layout6-returns-clause-survey h v ok =
+    let u = h.in_ok-upper.field-0 in
+    let loop = h.loop-protocol in
+    record {
+        k = loop.protocol; rest = loop.rest.now;
+        trace = grind_qf loop.invariant.2; stop = h.extension.ensures.terminal.0 grind_qf;
+        last = u.protocol; suffix = u.data.now; partial = u.noninitial; used = u.count;
+        route = h.walk-upper.ensures.route u h.in_ok-upper.is;
+        minimum = h.in_ok-minimum.field-0; bound = grind_qf;
+        prefix = h.upper_size-minimum.ensures.prefix h.in_ok-minimum.field-0 h.in_ok-minimum.is
+    }
+
+convert : (a b c d e f g i j k : ℕ) (x y : Bytes)
+    → Scanned a b x c d e → a ≡ f → b ≡ g → c ≡ i → d ≡ j → e ≡ k → x ≡ y
+    → Scanned f g y i j k
+convert a b c d e f g i j k x y orig len proto link split need payload =
+    rw (← len, ← proto, ← link, ← split, ← need, ← payload) orig
 
 pub layout6-returns-clause-first {𝓁} : goals.layout6-returns-clause-first-goal {𝓁}
 layout6-returns-clause-first h v success direct k enough fits =
@@ -43,8 +74,15 @@ pushed {frames = y ∷ ys} prior need n more frame previous _ _ _ v6 size x tail
     let prior_claim = previous v6 size y ys refl in
     (prior_claim.0, prior_claim.1, prior_claim.2, grind only (prior_claim.3, head))
 
+room : (v4 : Bool) (need off : ℕ) (frames : List Bytes) (x : Bytes)
+    → FirstRoom v4 need frames → (frames ≡ [] → off ≡ 0)
+    → (v4 ≡ false → off ≡ 0 → need + 8 ≤ length x)
+    → FirstRoom v4 need (frames ++ [ x ])
+room v4 need off [] x _ start fits v y ys eq = grind only (eq, fits v (start refl))
+room v4 need off (z ∷ zs) x prior _ _ v y ys eq = grind only (eq, prior v z zs refl)
+
 pub fragment-loop-offset-init {𝓁} : goals.fragment-loop-offset-init-goal {𝓁}
-fragment-loop-offset-init h = (grind_qf, rw h.new-packets.ensures.value begin, grind_qf)
+fragment-loop-offset-init h = (grind_qf, rw h.new-packets.ensures.value begin, grind_qf, grind_qf)
 
 pub fragment-loop-offset-preserved {𝓁} : goals.fragment-loop-offset-preserved-goal {𝓁}
 fragment-loop-offset-preserved h =
@@ -61,7 +99,12 @@ fragment-loop-offset-preserved h =
           (grind_qf (span, tail, h.next_piece-piece.ensures.fit h.in-Some-next_piece.field-0 h.in-Some-next_piece.is,
                      h.finish.ensures.size frame h.in_ok-finish.is, h.mark_fragment.ensures.size grind_qf)) grind),
       rw h.push.ensures.value (pushed prev.invariant.1 h.if-v4.value-field-2 p.len p.more frame
-         prev.invariant.2 (λ at size. grind (length-take_of_le h.if-v4.value-field-1 h.args.raw.now grind_qf)) grind grind))
+         prev.invariant.2 (λ at size. grind (length-take_of_le h.if-v4.value-field-1 h.args.raw.now grind_qf)) grind grind),
+      rw h.push.ensures.value (room h.is_ipv4-v4.result h.if-v4.value-field-2 prev.offset prev.packets frame
+          prev.invariant.3 (no_frames prev.invariant.1)
+          (λ v start. grind (h.finish.ensures.size frame h.in_ok-finish.is,
+             h.mark_fragment.ensures.size grind_qf, span, tail,
+             length-take_of_le h.if-v4.value-field-1 h.args.raw.now grind_qf))))
 
 pub fragment-returns-clause-split {𝓁} : goals.fragment-returns-clause-split-goal {𝓁}
 fragment-returns-clause-split h frames success =
@@ -99,6 +142,18 @@ fragment-returns-clause-split h frames success =
       framing = control.0; family = grind_qf; oversized = grind_qf;
       split4 = grind (take_left p.header.now p.payload.now);
       split6 = λ v6 direct. (direct6 v6 direct).0;
+      route6 = λ v6. elim h.if-v4.branch [
+          | inl way ↦ absurd (grind_qf (way.if-v4.is, v6))
+          | inr way ↦
+              let view = h.parse-p.ensures.fields p h.in_ok-p.is in
+              let info = way.layout6-link.ensures.survey way.in_ok-link.field-0 way.in_ok-link.is in
+              (h.if-v4.value-field-2,
+               convert _ _ _ _ _ _ _ _ _ _ _ _ info (grind_qf (h.parse-p.ensures.lossless p h.in_ok-p.is))
+                 (grind_qf (view, get_elem?-eq-get_or h.args.raw.now 0 {n = 6} grind_qf))
+                 grind_qf (grind_qf (length-take_of_le h.if-v4.value-field-1 h.args.raw.now grind_qf))
+                 grind_qf (grind_qf (view, h.parse-p.ensures.bytes p h.in_ok-p.is, drop_left p.header.now p.payload.now)),
+               grind_qf prev.invariant.3)
+      ];
       firstUpper = λ v6 direct. (direct6 v6 direct).1;
       copying = λ v4. grind (h.copy_options-copied.ensures.selection h.in_ok-copied.field-0 h.in_ok-copied.is,
           take_left h.in_ok-p.field-0.header.now h.in_ok-p.field-0.payload.now);

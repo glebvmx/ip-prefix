@@ -49,7 +49,7 @@ Read the [scope and assumptions](PROOFS.md) and [artifact hashes](ci/stand/proof
 With Go 1.27.5 run `ci/public`. For Rattler, the independent Go differential
 suite and fuzzing, follow [stand verification](ci/README.md).
 
-## Packets and indexed routes in 0.5.0
+## Packets and indexed routes in 0.6.0
 
 AnTT checks [header construction and forwarding](packet/README.md).
 A successful hop decrements TTL or Hop Limit and leaves all other bytes
@@ -58,18 +58,24 @@ recalculation including options. Failure leaves the entire packet intact.
 
 For every successful [batch assembly](datagram/README.md), each payload
 byte comes from exactly one input fragment. The [delivery theorem](datagram/README.md#when-delivery-is-guaranteed)
-now derives admission from a successful split for IPv4 and for IPv6 with
-a terminal protocol immediately after the base header. Deliver all frames
-exactly once in any order. After a successful hop, the result equals
-forwarding the restored packet with the assigned ID and any permitted
-CE marks combined. For longer IPv6 chains a separate theorem guarantees
-reassembly under explicit conditions on the received bytes.
+derives admission from successful IPv4 and IPv6 fragmentation, including
+all extension chains accepted by the IPv6 sender. Deliver every fragment
+exactly once in any order. The [IPv6 proof](datagram/specs/IPv6.antt)
+recovers the original bytes. With Hop Limit above one, forwarding each
+fragment and combining any permitted CE marks gives the same bytes as
+forwarding the whole datagram with the combined mark. At zero or one all
+fragments expire.
 
 The [packet paths](examples/src/main.rt) build IPv4 and IPv6 datagrams,
 fragment at the source, look up each destination, forward one hop and
 reassemble in reverse order. The result must equal a single unfragmented
-hop. The API also supports borrowed parsing, exact serialization, header
+hop with the same congestion signal. The API also supports borrowed parsing, exact serialization, header
 checksums, expiry, bounded IPv6 extension walks and streaming flow slots.
+
+In the [native IPv6 benchmark](benchmarks/relay/README.md) the median
+time to fragment, forward, mark, reorder, reassemble and compare a
+3,000-byte IP payload with four extension headers was 96.19 µs. A
+60,000-byte payload with the same headers took 1.53 ms.
 
 [Packet integration](docs/INTEGRATION.md#6-and-7-ipv4-and-ipv6-forwarding-examples)
 · [Checksum](forward/README.md) · [Reassembly](fragments/README.md) · [Radix index](radix/README.md)

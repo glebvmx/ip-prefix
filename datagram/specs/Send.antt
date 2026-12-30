@@ -10,6 +10,8 @@ from Rattle.rattler_datagram.specs.Options use Copied
 from Rattle.rattler_packet.specs use Framed, Terminal, ipv4, ihl
 from Rattle.rattler_datagram.specs.Upper use UpperOK
 
+from Rattle.rattler_datagram.specs.Survey use Scanned, FirstRoom
+
 abbrev pub Direct : ℕ → Type 0
 Direct = Terminal
 
@@ -50,6 +52,8 @@ pub record Split (xs : Bytes) (mtu id : ℕ) (frames : List Bytes) : Type 0 wher
   pub oversized : mtu < length xs
   pub split4 : v4 ≡ true → header ≡ take (ihl xs) xs
   pub split6 : v4 ≡ false → Terminal (byte xs 6) → (length header ≡ 40) × (link ≡ 6)
+  pub route6 : v4 ≡ false → (need : ℕ) × Scanned (length xs) (byte xs 6) (drop 40 xs) link (length header) need
+      × FirstRoom v4 need frames
   pub firstUpper : v4 ≡ false → Terminal (byte xs 6) → (x : Bytes) (tail : List Bytes)
       → frames ≡ x ∷ tail → UpperOK (byte xs 6) (drop 48 x)
   pub copying : v4 ≡ true → Copied (drop 20 header) copied

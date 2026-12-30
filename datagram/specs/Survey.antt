@@ -1,0 +1,42 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+from std.Path use ◌≡◌
+from std.Bool use Bool, false, cond, ◌||◌
+from std.List use List, ◌∷◌
+from native.List use length, take
+from native.Bool use eqb
+from Rattle.rattler_packet.specs use Terminal, Link, Walks
+from Rattle.rattler_datagram.specs.Wire use Bytes
+from Rattle.rattler_datagram.specs.Upper use UpperOK
+
+-- The second traversal records the end of the last repeated extension.
+-- A pre-routing Destination Options header joins the repeated prefix
+-- only when the sender subsequently crosses a Routing header.
+abbrev pub repeats : ℕ → Bool
+repeats k = eqb k 0 || eqb k 43
+
+pub data Trace (total proto : ℕ) (payload : Bytes) : ℕ → ℕ → ℕ → Bytes → Type 0 where
+    base : Trace total proto payload 6 40 proto payload
+    advance : {link split k next : ℕ} {xs h t : Bytes}
+        → Trace total proto payload link split k xs
+        → (k ≡ 44 → ⊥) → Link k xs next h t
+        → Trace total proto payload (cond (repeats k) (total - length xs) link)
+             (cond (repeats k) (total - length t) split) next t
+
+pub record Scanned (total proto : ℕ) (payload : Bytes) (link split need : ℕ) : Type 0 where
+    pub k : ℕ
+    pub rest : Bytes
+    pub trace : Trace total proto payload link split k rest
+    pub stop : Terminal k
+    pub last : ℕ
+    pub suffix : Bytes
+    pub partial : Bool
+    pub used : ℕ
+    pub route : Walks proto payload 7 0 false last suffix partial used
+    pub minimum : ℕ
+    pub bound : need ≡ total - length suffix + minimum
+    pub prefix : (n : ℕ) → minimum ≤ n → n ≤ length suffix → UpperOK last (take n suffix)
+
+abbrev pub FirstRoom : Bool → ℕ → List Bytes → Type 0
+FirstRoom v4 need frames = v4 ≡ false → (x : Bytes) (tail : List Bytes) →
+    frames ≡ x ∷ tail → need + 8 ≤ length x

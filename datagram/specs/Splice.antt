@@ -1,0 +1,27 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌
+from std.Bool use Bool, true, false
+from std.Logic use ◌⊎◌
+from native.List use length, take, drop
+from Rattle.rattler_packet.specs use Walks
+from Rattle.rattler_datagram.specs.Wire use Bytes, byte, Fragment
+from Rattle.rattler_datagram.specs.Extended use Locate
+from Rattle.rattler_datagram.specs.Upper use UpperOK
+
+-- The two sides of a source split. Neither depends on a decoder result.
+pub record Bridge (h body : Bytes) (link need : ℕ) : Type 0 where
+    pub count : ℕ
+    pub room : count < 8
+    pub lead : (x : Bytes) (f : Fragment) (last : ℕ) (suffix : Bytes) (partial : Bool) (used : ℕ)
+        → length h ≤ length x → byte x link ≡ 44
+        → ((j : ℕ) → j < length h → (j ≡ link → ⊥) → (j ≡ 0) ⊎ (j ≡ 6) ⊎ (40 ≤ j)
+           → byte x j ≡ byte h j)
+        → Walks 44 (drop (length h) x) 8 count false last suffix partial used
+        → Locate x f link 44 (drop (length h) x)
+        → Walks (byte x 6) (drop 40 x) 8 0 false last suffix partial used
+           × Locate x f 6 (byte x 6) (drop 40 x)
+    pub tail : (n : ℕ) → need ≤ length h + n → n ≤ length body
+        → (last : ℕ) × (suffix : Bytes) × (used : ℕ)
+           × Walks (byte h link) (take n body) 8 (count + 1) true last suffix false used
+           × UpperOK last suffix

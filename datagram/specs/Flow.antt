@@ -30,7 +30,7 @@ source_key false h id = record {
 }
 
 -- Equal bytes at every address position imply equal decoder inputs.
-address : (xs ys : Bytes) (lo hi : ℕ) → hi ≤ length xs → hi ≤ length ys
+pub address : (xs ys : Bytes) (lo hi : ℕ) → hi ≤ length xs → hi ≤ length ys
     → ((i : ℕ) → lo ≤ i → i < hi → byte xs i ≡ byte ys i)
     → drop lo (take hi xs) ≡ drop lo (take hi ys)
 address xs ys lo hi left right held =

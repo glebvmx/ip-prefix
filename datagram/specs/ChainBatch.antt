@@ -1,0 +1,326 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌≤◌, bit_or
+from native.Bool use eqb, ltb
+from native.List use
+    length, take, drop, get_or, set, length-set, length-append, length-drop, length-take_of_le, get_elem?-eq-get_or,
+    take_left, drop_left, get_or-append, get_or-drop, get_or-set-ne, get_or-set_same, drop-drop
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc
+from std.Bool use Bool, false, cond, ◌||◌
+from std.Path use ◌≡◌, ap, refl, sym, subst, ◌∙◌
+from std.Logic use inl, inr, ◌⊎◌
+from Rattle.core.specs.Numbers.Bits use big_endian
+from Rattle.rattler_fragments.specs use
+    Key, piece, Valid, ValidAll, multiplicity, hits
+from Rattle.rattler_datagram.specs.Wire use
+    Bytes, byte, word, identifier, put16, wire, fragment_header, restore, mask
+from Rattle.rattler_datagram.specs.Send use Cuts, begin, append, Split
+from Rattle.rattler_datagram.specs.Hop use prefix
+from Rattle.rattler_datagram.specs.Flow use source_key, address
+from Rattle.rattler_datagram.specs.Offsets use flags6, size_put, keep
+from Rattle.rattler_datagram.specs.Extended use Extended, desc_at
+from Rattle.rattler_datagram.specs.Transit use placed, zero as empty_cuts, no_frames, extent
+from Rattle.rattler_packet.specs use field16
+from Rattle.rattler_datagram.specs.Relay use unchanged
+from Rattle.rattler_datagram.specs.Delivery use
+    Plan, family, code, Journey, InputFrame, Incoming, Arrivals, part_span, segments, marked, arrived
+
+abbrev pub ChainFrames : ℕ → ℕ → List Bytes → Type 0
+ChainFrames at link [] = Unit {0}
+ChainFrames at link (x ∷ xs) = Extended x (desc_at x at link) × ChainFrames at link xs
+
+abbrev pub at6 : Plan → ℕ → ℕ → Bool → Journey
+at6 p at link ce = record { plan = p; read = λ xs. desc_at xs at link; ce = ce }
+
+-- The first byte of Fragment contains the original protocol of the
+-- split point, which may differ from the base header's Next Header.
+abbrev pub key_at : Bytes → ℕ → ℕ → Key
+key_at h link id = record {
+    src = (source_key false h id).src; dst = (source_key false h id).dst;
+    id = id; protocol = byte h link
+}
+
+abbrev pub plan6 : Bytes → Bytes → ℕ → ℕ → List Bytes → Plan
+plan6 h body link id frames = record {
+    key = key_at h link id; header = restore false (desc_at (get_or frames 0 []) (length h) link);
+    body = body; ecn = code false h
+}
+
+abbrev pub block : ℕ → ℕ → ℕ → Bytes
+block next w id = next ∷ 0 ∷ (big_endian 2 w ++ big_endian 4 id)
+
+-- The length rewrite in the base header precedes the insertion point.
+pub wire6 : (h payload : Bytes) (link id off : ℕ) (more : Bool) → 40 ≤ length h →
+    let count = length h + 8 + length payload - 40 in
+    let frag = block (byte h link) (bit_or off (cond more 1 0)) id in
+    wire (fragment_header h false link id off more) payload false ≡
+        put16 (set h link 44) 4 count ++ (frag ++ payload)
+wire6 h payload link id off more room =
+    let head = set h link 44 in
+    let w = bit_or off (cond more 1 0) in
+    let frag = block (byte h link) w id in
+    let f = fragment_header h false link id off more in
+    let next = [ byte h link ] in
+    let base = head ++ next in
+    let part = base ++ [ 0 ] in
+    let join : f ≡ head ++ frag = grind only (
+        append_assoc part (big_endian 2 w) (big_endian 4 id),
+        append_assoc base [ 0 ] (big_endian 2 w ++ big_endian 4 id),
+        append_assoc head next ([ 0 ] ++ (big_endian 2 w ++ big_endian 4 id))) in
+    let size : length f ≡ length h + 8 =
+        omega only (ap length join, length-append head frag, length-set h link 44) in
+    let n = length h + 8 + length payload - 40 in
+    let distribute : put16 (head ++ frag) 4 n ≡ put16 head 4 n ++ frag =
+        prefix {P = λ zs. put16 (zs ++ frag) 4 n ≡ put16 zs 4 n ++ frag}
+        head (omega only (room, length-set h link 44)) (λ a b c d e f g i j k l m tail. refl) in
+    grind only (join, size, distribute, append_assoc (put16 head 4 n) frag payload)
+
+pub read_at : (h payload : Bytes) (link id off : ℕ) (more : Bool)
+    → 40 ≤ length h → ((link ≡ 6) ⊎ (40 ≤ link)) → link < length h
+    → id < 4294967296 → off % 8 ≡ 0 → off < 65536
+    → let x = wire (fragment_header h false link id off more) payload false in
+      let f = desc_at x (length h) link in
+      (f.offset ≡ off) × (f.more ≡ more) × (f.bytes ≡ payload) × (f.key ≡ key_at h link id)
+      × (byte x 1 ≡ byte h 1) × (length x ≡ length h + 8 + length payload)
+      × (word x (length h + 2) ≡ bit_or off (cond more 1 0)) × (byte x (length h) ≡ byte h link)
+      × (byte x link ≡ 44)
+      × ((j : ℕ) → j < length h → (j ≡ link → ⊥) → (j ≡ 0) ⊎ (j ≡ 6) ⊎ (40 ≤ j)
+         → byte x j ≡ byte h j)
+read_at h payload link id off more room site inside small align limit =
+    let at = length h in
+    let count = at + 8 + length payload - 40 in
+    let head = set h link 44 in
+    let hdr = put16 head 4 count in
+    let w = bit_or off (cond more 1 0) in
+    let frag = block (byte h link) w id in
+    let rest = frag ++ payload in
+    let x = wire (fragment_header h false link id off more) payload false in
+    let eq = wire6 h payload link id off more room in
+    let len = length-set h link 44 in
+    let size = size_put head 4 count (omega only (len, room)) ∙ len in
+    let total : length x ≡ at + 8 + length payload =
+        omega only (ap length eq, size, length-append hdr rest) in
+    let after : drop at x ≡ rest =
+        ap (drop at) eq ∙ ap (λ n. drop n (hdr ++ rest)) (sym size) ∙ drop_left hdr rest in
+    let octet : (i : ℕ) → byte x (at + i) ≡ byte rest i =
+        λ i. sym (get_or-drop at x i 0) ∙ ap (λ ys. byte ys i) after in
+    let flags = flags6 off more align limit in
+    let bits : word x (at + 2) ≡ w = grind only (octet 2, octet 3, flags.0) in
+    let serial : identifier x (at + 4) ≡ id =
+        grind only (octet 4, octet 5, octet 6, octet 7, small) in
+    let next : byte x at ≡ byte h link = ap (byte x) {y = at + 0} omega ∙ octet 0 in
+    let bytes : drop (at + 8) x ≡ payload =
+        grind only (drop-drop 8 at x, ap (drop 8) after) in
+    let kept : (j : ℕ) → j < at → (j < 4) ⊎ (6 ≤ j) → byte x j ≡ byte head j =
+        λ j fits free. ap (λ ys. byte ys j) eq
+            ∙ get_or-append hdr rest 0 j (omega only (fits, size))
+            ∙ keep head 4 count j (omega only (room, len)) free in
+    let original : (j : ℕ) → j < 40 → (j ≡ 1) ⊎ (8 ≤ j) → byte x j ≡ byte h j =
+        λ j fits free. kept j (omega only (fits, room)) (omega only free)
+           ∙ get_or-set-ne h link j 44 0 (omega only (fits, site, free)) in
+    let src = address x h 8 24 (omega only (total, room)) (omega only room)
+        (λ i lo hi. original i (omega only hi) (omega only lo)) in
+    let dst = address x h 24 40 (omega only (total, room)) room
+        (λ i lo hi. original i hi (omega only lo)) in
+    (grind only (bits, flags.1), grind only (bits, flags.2), bytes,
+     grind only (src, dst, serial, next), original 1 omega omega, total, bits, next,
+     kept link inside (omega only site) ∙ get_or-set_same h link 44 0 inside,
+     λ j fits away free. kept j fits (omega only free) ∙ get_or-set-ne h link j 44 0 (omega only away))
+
+-- Readability follows the sender's order, whose inductive constructor
+-- appends to the right. The receiver traverses the list from the left.
+last : (at link : ℕ) (xs : List Bytes) (x : Bytes)
+    → ChainFrames at link (xs ++ [ x ])
+    → ChainFrames at link xs × Extended x (desc_at x at link)
+last at link [] x valid = (tt, valid.0)
+last at link (y ∷ ys) x valid =
+    let tail = last at link ys x valid.1 in
+    ((valid.0, tail.0), tail.1)
+
+-- Appending one real frame extends both the receiver input and the
+-- bytewise coverage count. Record CE independently of the positions.
+push : (j : Journey) (xs : List Bytes) (x : Bytes)
+    → Incoming j xs → InputFrame j x
+    → ValidAll (length j.plan.body) (segments j xs) → Valid (length j.plan.body) (part_span j x)
+    → Incoming j (xs ++ [ x ]) × ValidAll (length j.plan.body) (segments j (xs ++ [ x ]))
+      × ((i : ℕ) → multiplicity i (segments j (xs ++ [ x ]))
+               ≡ multiplicity i (segments j xs) + hits i (part_span j x))
+      × (marked false (xs ++ [ x ]) ≡ (marked false xs || eqb (code false x) (mask false)))
+push j [] x _ item _ valid = ((item, tt), (valid, tt), λ i. omega, grind_qf)
+push j (y ∷ ys) x before item fit valid =
+    let tail = push j ys x before.1 item fit.1 valid in
+    ((before.0, tail.0), (fit.0, tail.1), λ i. omega only (tail.2 i), grind only tail.3)
+
+first : (lead x : Bytes) (xs : List Bytes) (off : ℕ)
+    → (off ≡ 0 → xs ≡ []) → (xs ≡ [] → off ≡ 0) → get_or (xs ++ [ x ]) 0 [] ≡ lead
+    → (0 < off → get_or xs 0 [] ≡ lead) × (off ≡ 0 → x ≡ lead)
+first lead x [] off _ start eq = (λ pos. absurd (omega only (pos, start refl)), λ _. eq)
+first lead x (y ∷ ys) off nil _ eq = (λ _. eq, λ z. absurd (grind only (nil z)))
+
+abbrev route : Bytes → Bytes → ℕ → ℕ → Bytes → Journey
+route h body link id lead =
+    let p = plan6 h body link id [ lead ] in
+    at6 p (length h) link (eqb p.ecn (mask false))
+
+-- For a partial list of sender cuts, every index below the current
+-- offset has one owner. The initial frame fixes the restored header.
+record History (j : Journey) (at : ℕ) (lead : Bytes) (xs : List Bytes) (off : ℕ) : Type 0 where
+    inputs : Incoming j xs
+    pieces : ValidAll (length j.plan.body) (segments j xs)
+    count : (i : ℕ) → multiplicity i (segments j xs) ≡ cond (ltb i off) 1 0
+    marks : marked false xs ≡ cond (ltb 0 off) j.ce false
+    initial : 0 < off → ((j.read lead).offset ≡ 0) × (at ≤ length lead)
+
+gather : {h body copied : Bytes} {link mtu id off : ℕ} {xs : List Bytes}
+    → Cuts h body copied false link mtu id off xs → (lead : Bytes)
+    → 40 ≤ length h → ((link ≡ 6) ⊎ (40 ≤ link)) → link < length h
+    → id < 4294967296 → length body ≤ 65535
+    → ChainFrames (length h) link xs → (0 < off → get_or xs 0 [] ≡ lead)
+    → History (route h body link id lead) (length h) lead xs off
+gather begin lead _ _ _ _ _ _ _ = record {
+    inputs = tt; pieces = tt; count = λ i. grind_qf; marks = refl;
+    initial = λ pos. absurd (omega only pos)
+}
+gather {h = h} {body = body} {link = link} {id = id}
+    (append {off = off} {frames = xs} n more x prior positive align fits middle cont final _ emitted)
+    lead room site inside small limit inputs chosen =
+    let at = length h in
+    let j = route h body link id lead in
+    let support = last at link xs x inputs in
+    let head = first lead x xs off (empty_cuts prior) (no_frames prior) (chosen (omega only positive)) in
+    let prev = gather prior lead room site inside small limit support.0 head.0 in
+    let payload = drop off (take (off + n) body) in
+    let decoded = read_at h payload link id off more room site inside small align
+        (omega only (positive, fits, limit)) in
+    let pos : (desc_at x at link).offset ≡ off = rw emitted decoded.0 in
+    let slice : (desc_at x at link).bytes ≡ payload = rw emitted decoded.2 in
+    let ecn : code false x ≡ j.plan.ecn = rw emitted (grind only decoded.4) in
+    let item : InputFrame j x = record {
+        valid = inr (refl, support.1); owner = rw emitted decoded.3;
+        content = placed (desc_at x at link) body off n fits pos slice;
+        compatible = ap (λ a. eqb a 0) ecn;
+        header = λ z. rw (head.1 (sym pos ∙ z)) refl
+    } in
+    let size : length payload ≡ n = omega only (fits, length-take_of_le (off + n) body fits,
+        length-drop off (take (off + n) body)) in
+    let span : part_span j x ≡ piece off n more = grind only (pos, slice, size, emitted, decoded.1) in
+    let valid : Valid (length body) (piece off n more) = (positive, align, fits, middle, cont, final) in
+    let next = push j xs x prev.inputs item prev.pieces (subst (Valid (length body)) (sym span) valid) in
+    record {
+        inputs = next.0; pieces = next.1;
+        count = λ i. grind only (next.2 i, prev.count i, span);
+        marks = grind only (next.3, prev.marks, ecn, positive);
+        initial = λ _. grind only (head.1, prev.initial, emitted, decoded.5, pos)
+    }
+
+-- No receiver or forwarding outcome is assumed. The only per-frame
+-- hypothesis is the wire derivation at the sender's insertion point.
+pub batch6 : {input : Bytes} {mtu id : ℕ} (x : Bytes) (xs : List Bytes)
+    (s : Split input mtu id (x ∷ xs))
+    → s.v4 ≡ false → 40 ≤ length s.header → ((s.link ≡ 6) ⊎ (40 ≤ s.link))
+    → s.link < length s.header → length s.header + length s.body ≤ 65575
+    → ChainFrames (length s.header) s.link (x ∷ xs)
+    → let p = plan6 s.header s.body s.link id (x ∷ xs) in
+      (family p ≡ false) × ((desc_at x (length s.header) s.link).offset ≡ 0)
+      × Arrivals (at6 p (length s.header) s.link (eqb p.ecn (mask false))) (x ∷ xs)
+batch6 {mtu = mtu} {id = id} x xs s version room site inside total valid =
+    let h = s.header in
+    let body = s.body in
+    let limit : length body ≤ 65535 = omega only (total, room) in
+    let cuts = subst (λ flag. Cuts h body s.copied flag s.link mtu id (length body) (x ∷ xs))
+        version s.complete in
+    let all = gather cuts x room site inside s.width limit valid (λ _. refl) in
+    let first = all.initial s.nonempty in
+    let p = plan6 h body s.link id (x ∷ xs) in
+    let size : length p.header ≡ length h =
+        length-set (take (length h) x) s.link (byte x (length h))
+        ∙ length-take_of_le (length h) x first.1 in
+    (refl, first.0, record {
+        bound = omega only (extent cuts, limit); positive = s.nonempty;
+        fits = grind only (size, total, room); inputs = all.inputs;
+        cover = (all.pieces, λ i lt. grind only (all.count i, lt));
+        congestion = grind only (all.marks, s.nonempty)
+    })
+
+-- The preceding Next Header is outside the length field. Restoring
+-- that link commutes with the length edit on the base header.
+undo : (xs : Bytes) (i : ℕ) → set (set xs i 44) i (byte xs i) ≡ xs
+undo [] _ = refl
+undo (x ∷ xs) zero = refl
+undo (x ∷ xs) (suc i) = ap (λ tail. x ∷ tail) (undo xs i)
+
+abbrev six : ℕ → ℕ
+six n = suc (suc (suc (suc (suc (suc n)))))
+
+unlink : (h : Bytes) (link n : ℕ) → 40 ≤ length h → 6 ≤ link
+    → set (put16 (set h link 44) 4 n) link (byte h link) ≡ put16 h 4 n
+unlink h link n room site =
+    let at : link ≡ six (link - 6) = omega only site in
+    let i = link - 6 in
+    rw at (prefix {P = λ xs. set (put16 (set xs (six i) 44) 4 n) (six i) (byte xs (six i))
+        ≡ put16 xs 4 n} h (omega only room)
+        λ a b c d e f g p q r s t tail.
+            ap (λ ys. a ∷ b ∷ c ∷ d ∷ (big_endian 2 n ++ ys)) (undo (g ∷ p ∷ q ∷ r ∷ s ∷ t ∷ tail) i))
+
+-- The header of any nonempty prefix of the sender's frame list
+-- differs from the original header only in the IPv6 payload length.
+restored : {h body copied : Bytes} {link mtu id off : ℕ} {frames : List Bytes}
+    → Cuts h body copied false link mtu id off frames → 40 ≤ length h → 6 ≤ link
+    → (x : Bytes) (xs : List Bytes) → frames ≡ x ∷ xs
+    → (n : ℕ) × (restore false (desc_at x (length h) link) ≡ put16 h 4 n)
+restored begin _ _ x xs bad = absurd (grind only bad)
+restored {h = h} {body = body} {link = link} {id = id}
+    (append {off = off} {frames = []} k more f prior _ _ _ _ _ _ _ emitted)
+    room site x xs eq =
+    let payload = drop off (take (off + k) body) in
+    let head = set h link 44 in
+    let n = length h + 8 + length payload - 40 in
+    let hdr = put16 head 4 n in
+    let w = bit_or off (cond more 1 0) in
+    let rest = block (byte h link) w id ++ payload in
+    let len = size_put head 4 n (omega only (room, length-set h link 44)) ∙ length-set h link 44 in
+    let same : x ≡ hdr ++ rest = grind only (eq, emitted, wire6 h payload link id off more room) in
+    let base : take (length h) x ≡ hdr =
+        ap (take (length h)) same ∙ ap (λ m. take m (hdr ++ rest)) (sym len) ∙ take_left hdr rest in
+    let after : drop (length h) x ≡ rest =
+        ap (drop (length h)) same ∙ ap (λ m. drop m (hdr ++ rest)) (sym len) ∙ drop_left hdr rest in
+    let next : byte x (length h) ≡ byte h link = grind only (get_or-drop (length h) x 0 0, after) in
+    (n, grind only (base, next, unlink h link n room site))
+restored (append {frames = y ∷ ys} n more frame prior _ _ _ _ _ _ _ _) room site x xs eq =
+    let first = restored prior room site y ys refl in
+    (first.0, grind only (eq, first.1))
+
+-- The source length already matched its bytes when the parser
+-- accepted it. Finalizing the restored header writes that same word.
+final : (h body : Bytes) (n : ℕ) → 40 ≤ length h →
+    field16 (h ++ body) 4 (length (h ++ body) - 40) →
+    wire (put16 h 4 n) body false ≡ h ++ body
+final h body n room =
+    prefix {P = λ xs. field16 (xs ++ body) 4 (length (xs ++ body) - 40)
+              → wire (put16 xs 4 n) body false ≡ xs ++ body} h (omega only room)
+        λ a b c d e f g i j k l m tail good.
+            let xs = a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ i ∷ j ∷ k ∷ l ∷ m ∷ tail in
+            grind only (good, length-append xs body)
+
+pub recovered6 : {input : Bytes} {mtu id : ℕ} (x : Bytes) (xs : List Bytes)
+    (s : Split input mtu id (x ∷ xs))
+    → s.v4 ≡ false → 40 ≤ length s.header → ((s.link ≡ 6) ⊎ (40 ≤ s.link))
+    → s.link < length s.header
+    → let p = plan6 s.header s.body s.link id (x ∷ xs) in
+      arrived (at6 p (length s.header) s.link (eqb p.ecn (mask false))) ≡ input
+recovered6 {input = input} {mtu = mtu} {id = id} x xs s version room site _ =
+    let h = s.header in
+    let body = s.body in
+    let cuts = subst (λ flag. Cuts h body s.copied flag s.link mtu id (length body) (x ∷ xs))
+        version s.complete in
+    let first = restored cuts room (omega only site) x xs refl in
+    let p = plan6 h body s.link id (x ∷ xs) in
+    let size : field16 input 4 (length input - 40) = elim s.framing [
+        | inl v4 ↦ absurd (grind only (s.family, version, v4.0, v4.1, v4.3, v4.5,
+            get_elem?-eq-get_or input 0 {n = 0} (omega only (v4.0, v4.3))))
+        | inr v6 ↦ v6.4
+    ] in
+    let seal = final h body first.0 room (rw s.partition size) in
+    let tc : code false p.header ≡ p.ecn =
+        grind only (first.1, keep h 4 first.0 1 (omega only room) omega) in
+    let same = unchanged false (eqb p.ecn (mask false)) p.header (grind only tc) in
+    ap (λ ys. wire ys body false) (same ∙ first.1) ∙ seal ∙ s.partition

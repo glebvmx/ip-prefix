@@ -7,6 +7,7 @@ from Prim.Native.Nat use ◌-◌, ◌≤◌
 from Rattle.rattler_datagram.specs use Chain, First6, Fragment, Parsed6, Locate
 from native.List use length
 from std.Path use ◌≡◌
+from Rattle.rattler_datagram.specs.Survey use Trace, FirstRoom
 from Rattle.rattler_datagram.specs.Send use Direct, FirstPayload
 
 abbrev pub reassemble {𝓁} : reassemble-given {𝓁, _}
@@ -30,7 +31,8 @@ part = record {
 abbrev pub layout6 {𝓁} : layout6-given {𝓁, _}
 layout6 = record {
     loop-protocol = λ now. (length now.rest.now ≤ length now.p.payload.now)
-        × (Direct now.p.next → (now.protocol ≡ now.p.next) × (now.link ≡ 6) × (now.split ≡ 40));
+        × (Direct now.p.next → (now.protocol ≡ now.p.next) × (now.link ≡ 6) × (now.split ≡ 40))
+        × Trace (length now.p.raw.now) now.p.next now.p.payload.now now.link now.split now.protocol now.rest.now;
     loop-protocol-measure = λ now. length now.rest;
 }
 
@@ -38,7 +40,8 @@ abbrev pub fragment {𝓁} : fragment-given {𝓁, _}
 fragment = record {
     loop-offset = λ now. (now.offset ≤ length now.body.now)
         × Cuts now.header.now now.body.now now.copied now.v4 now.link now.mtu now.id now.offset now.packets
-        × FirstPayload now.v4 now.header.now now.body.now now.need now.packets;
+        × FirstPayload now.v4 now.header.now now.body.now now.need now.packets
+        × FirstRoom now.v4 now.need now.packets;
     loop-offset-measure = λ now. length now.body - now.offset;
 }
 

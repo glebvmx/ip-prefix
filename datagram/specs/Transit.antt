@@ -36,7 +36,7 @@ add_frame p (y ∷ ys) x prior last = (prior.0, add_frame p ys x prior.1 last)
 abbrev pub head : Bool → List Bytes → Bytes
 head v4 frames = restore v4 (desc v4 (get_or frames 0 []))
 
-zero : {h body copied : Bytes} {v4 : Bool} {link mtu id off : ℕ} {frames : List Bytes}
+pub zero : {h body copied : Bytes} {v4 : Bool} {link mtu id off : ℕ} {frames : List Bytes}
     → Cuts h body copied v4 link mtu id off frames → off ≡ 0 → frames ≡ []
 zero begin _ = refl
 zero (append _ _ _ _ positive _ _ _ _ _ _ _) small = absurd (omega only (positive, small))
@@ -59,7 +59,7 @@ no_frames (append {frames = frames} n more x prior _ _ _ _ _ _ _ _) empty =
       bad [] x eq = grind_qf
       bad (y ∷ ys) x eq = grind_qf
 
-placed : (f : Fragment) (body : Bytes) (off n : ℕ)
+pub placed : (f : Fragment) (body : Bytes) (off n : ℕ)
     → off + n ≤ length body → f.offset ≡ off → f.bytes ≡ drop off (take (off + n) body) → Placed f body
 placed f body off n fits offset bytes =
     let size : length f.bytes ≡ n = omega only (ap length bytes, length-take_of_le (off + n) body fits,
@@ -115,7 +115,7 @@ version_of false _ _ _ _ = refl
 
 -- Every start is an eight-byte boundary. Only the last frame can
 -- contribute fewer than eight bytes, so the batch bound follows too.
-extent : {h body copied : Bytes} {v4 : Bool} {link mtu id off : ℕ} {frames : List Bytes}
+pub extent : {h body copied : Bytes} {v4 : Bool} {link mtu id off : ℕ} {frames : List Bytes}
     → Cuts h body copied v4 link mtu id off frames → 8 * length frames ≤ off + 7
 extent begin = omega
 extent (append {frames = frames} n more x prior positive aligned _ _ _ _ _ _) =

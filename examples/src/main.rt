@@ -102,29 +102,49 @@ fn pipeline(v6: bool) -> Option<bool> {
     let source = parse_addr(source)?;
     let destination = parse_addr(destination)?;
     let mut payload = Vec::new();
-    if v6 { payload.extend_from_slice(&[253, 0, 1, 4, 0, 0, 0, 0]); }
+    if v6 {
+        // Hop-by-Hop, pre-routing options, Routing, final options.
+        // Fragment belongs at byte 64, before the final options.
+        payload.extend_from_slice(&[
+            60, 0, 1, 4, 0, 0, 0, 0,
+            43, 0, 1, 4, 0, 0, 0, 0,
+            60, 0, 253, 0, 0, 0, 0, 0,
+            253, 0, 1, 4, 0, 0, 0, 0,
+        ]);
+    }
     payload.extend_from_slice(&[0x5a; 3000]);
     let kind = if v6 { 0 } else { 253 };
     let mut raw = build(source, destination, 2, kind, &[], &payload).ok()?;
+    if v6 { raw[1] |= 0x20; } // ECT(0)
     let mut parts = fragment(&raw, 1280, if v6 { 0x12345678 } else { 0 }).ok()?;
     if parts.len() != 3 { return Some(false); }
+    // On IPv4 the supplied ID is the same as the builder's zero ID.
+    let mut baseline = reassemble(&parts).ok()?;
+    if baseline.as_slice() != raw.as_slice() { return Some(false); }
+    forward(&mut baseline).ok()?;
     for part in &mut parts {
+        if v6 && (part[56] != 44 || part[64] != 60) { return Some(false); }
         let view = parse(part).ok()?;
         let (index, _) = routes.lookup(view.destination())?;
         if index != 4 || view.hops() != 2 { return Some(false); }
         forward(part).ok()?;
     }
+    if v6 {
+        // Model a queue marking just the final fragment CE. After
+        // reversal the marked fragment arrives first.
+        parts[2][1] |= 0x30;
+        baseline[1] |= 0x30;
+    }
     parts.reverse();
     let mut joined = reassemble(&parts).ok()?;
-    forward(&mut raw).ok()?;
-    if joined.as_slice() != raw.as_slice() { return Some(false); }
+    if joined.as_slice() != baseline.as_slice() { return Some(false); }
     let view = parse(&joined).ok()?;
     if view.hops() != 1 || view.payload() != payload.as_slice() { return Some(false); }
     if v6 {
         let upper = walk(view, 8).ok()?;
-        if upper.protocol != 253 || upper.data.len() != 3000 { return Some(false); }
+        if upper.count != 4 || upper.protocol != 253 || upper.data.len() != 3000 { return Some(false); }
     }
-    Some(matches!(forward(&mut joined), Err(Error::Expired)) && joined.as_slice() == raw.as_slice())
+    Some(matches!(forward(&mut joined), Err(Error::Expired)) && joined.as_slice() == baseline.as_slice())
 }
 
 fn main() -> u8 {

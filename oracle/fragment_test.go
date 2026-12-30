@@ -36,23 +36,64 @@ func refreshIPv4Checksum(packet []byte) {
 }
 
 type fragmentCase struct {
-	v6     bool
-	hop    bool
-	proto  byte
-	mtu    int
-	id     uint32
-	size   int
-	first  []byte // all IPv4 options
-	copied []byte // expected option bytes on subsequent fragments, including padding
+	v6       bool
+	repeated chain6 // IPv6 headers carried by every fragment
+	proto    byte   // first protocol in the fragmentable body
+	mtu      int
+	id       uint32
+	size     int
+	first    []byte // all IPv4 options
+	copied   []byte // expected option bytes on subsequent fragments, including padding
+}
+
+// Fixtures specify the split explicitly. Encode each side independently
+// without consulting the implementation's walker or its chosen boundary.
+type extension6 struct {
+	kind byte
+	size int
+}
+
+type chain6 []extension6
+
+func (c chain6) length() int {
+	n := 0
+	for _, h := range c {
+		n += h.size
+	}
+	return n
+}
+
+func (c chain6) encode(next byte) (byte, []byte) {
+	data := make([]byte, c.length())
+	end := len(data)
+	for i := len(c) - 1; i >= 0; i-- {
+		kind, n := c[i].kind, c[i].size
+		h := data[end-n : end]
+		h[0], h[1] = next, byte(n/8-1)
+		switch kind {
+		case 0, 60: // PadN consumes the remainder of the header.
+			h[2], h[3] = 1, byte(n-4)
+		case 43:
+			h[2] = 253 // experimental type, no segments left
+		case 51:
+			h[1] = byte(n/4 - 2)
+			binary.BigEndian.PutUint32(h[4:], 0xa1000000+uint32(i))
+		default:
+			panic("unexpected extension in IPv6 fixture")
+		}
+		end -= n
+		next = kind
+	}
+	return next, data
 }
 
 func (c fragmentCase) packet(next byte, payload []byte) []byte {
 	if !c.v6 {
 		return encodePacket(v4src, v4dst, 64, next, c.first, payload)
 	}
-	if c.hop {
-		payload = append([]byte{next, 0, 1, 4, 0, 0, 0, 0}, payload...)
-		next = 0
+	if len(c.repeated) > 0 {
+		first, headers := c.repeated.encode(next)
+		next, payload = first, append(headers, payload...)
 	}
 	return encodePacket(v6src, v6dst, 64, next, nil, payload)
 }
@@ -85,10 +126,7 @@ func (c fragmentCase) referencePayload(payload []byte) (input, output []byte, pa
 		}
 		room := c.mtu - 20 - len(opts)
 		if c.v6 {
-			room = c.mtu - 48
-			if c.hop {
-				room -= 8
-			}
+			room = c.mtu - 48 - c.repeated.length()
 		}
 		if room < 8 {
 			panic("invalid positive test MTU")
@@ -130,7 +168,7 @@ func TestDriverIPFragments(t *testing.T) {
 		{proto: 17, mtu: 1500, id: 65535, size: 65515},
 		{v6: true, proto: 17, mtu: 56, size: 17},
 		{v6: true, proto: 253, mtu: 1280, id: 0x12345678, size: 2465},
-		{v6: true, hop: true, proto: 17, mtu: 1281, id: 0xfeed9876, size: 2999},
+		{v6: true, repeated: chain6{{0, 8}}, proto: 17, mtu: 1281, id: 0xfeed9876, size: 2999},
 		{v6: true, proto: 253, mtu: 1280, id: 0xffffffff, size: 65535},
 	} {
 		in, out, parts := tc.reference()
@@ -217,15 +255,23 @@ func FuzzFragment(f *testing.F) {
 	d := startDriver(f)
 	f.Add(byte(0), uint16(17), uint16(0), uint32(11))
 	f.Add(byte(3), uint16(65535), uint16(127), uint32(0xf00dbeef))
+	f.Add(byte(55), uint16(0), uint16(0), uint32(0xffffffff))
 	f.Fuzz(func(t *testing.T, flags byte, extra, room uint16, id uint32) {
 		tc := fragmentCase{v6: flags&1 != 0, proto: 253, id: id}
 		header := 20
 		if tc.v6 {
-			header = 48
-			tc.hop = flags&2 != 0
-			if tc.hop {
-				header += 8
+			if flags&2 != 0 {
+				tc.repeated = chain6{{0, 8}}
+				// A terminal Routing header brings all preceding
+				// Destination Options into the repeated part.
+				if count := int(flags>>3) % 7; count > 0 {
+					for i := 1; i < count; i++ {
+						tc.repeated = append(tc.repeated, extension6{60, 8 * (1 + int(room>>i&3))})
+					}
+					tc.repeated = append(tc.repeated, extension6{43, 24})
+				}
 			}
+			header = 48 + tc.repeated.length()
 		} else {
 			tc.id &= 65535
 			if flags&2 != 0 {

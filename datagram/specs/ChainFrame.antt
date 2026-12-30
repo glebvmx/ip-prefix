@@ -1,0 +1,175 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌≤◌, ◌<◌, bit_and, bit_or
+from native.Bits use bit_and-div-two-pow, bit_and-two-pow-sub-one
+from native.Bool use eqb
+from native.List use
+    length, take, drop, set, length-set, length-drop, length-take_of_le,
+    drop-drop, get_or-take, get_or-drop, get_elem?-eq-get_or, get_or-append, length-append
+from std.Path use subst, ◌≡◌, refl, sym, ap, ◌∙◌
+from std.Bool use Bool, true, false, cond, not
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use inl, inr, ◌⊎◌
+from Rattle.rattler_packet.specs use Frame6, Link, Allowed, Walks, flags, follow6, partial6
+from Rattle.rattler_datagram.specs.Wire use Bytes, byte, word, wire, fragment_header
+from Rattle.rattler_datagram.specs.Extended use Extended, desc_at, here6, Found, Locate
+from Rattle.rattler_datagram.specs.Admission use length_field, atomic
+from Rattle.rattler_datagram.specs.ChainBatch use ChainFrames, block, wire6, read_at
+from Rattle.rattler_datagram.specs.Splice use Bridge
+from Rattle.rattler_datagram.specs.Survey use FirstRoom
+from Rattle.rattler_datagram.specs.Send use Split, Cuts, begin, append
+from Rattle.rattler_datagram.specs.Transit use zero
+from Rattle.rattler_datagram.specs.Upper use UpperOK
+
+-- Fragment is inserted after the repeated prefix. The rewritten payload
+-- length covers every octet after the base header, including repeated extensions.
+framed : (h payload : Bytes) (link id off : ℕ) (more : Bool) → 40 ≤ length h →
+    let x = wire (fragment_header h false link id off more) payload false in
+    byte x 0 / 16 ≡ 6 → length x ≡ length h + 8 + length payload → length x ≤ 65575 →
+    Frame6 x (byte x 0)
+framed h payload link id off more room version total fits =
+    let x = wire (fragment_header h false link id off more) payload false in
+    let rest = block (byte h link) (bit_or off (cond more 1 0)) id ++ payload in
+    let size = length h + 8 + length payload - 40 in
+    let written = length_field (set h link 44) rest 4 size
+        (omega only (room, length-set h link 44)) in
+    let encoded : length x - 40 ≡ size = omega only total in
+    (omega only (room, total), fits, get_elem?-eq-get_or x 0 (omega only total), version,
+        rw (encoded, wire6 h payload link id off more room) written)
+
+-- Only the offset-zero fragment continues into the sender's suffix.
+-- The other fragments stop at Fragment without interpreting their data.
+walk_fragment : (h body rest hdr payload : Bytes) (link need n : ℕ)
+    (bridge : Bridge h body link need)
+    → Link 44 rest (byte h link) hdr payload
+    → Allowed 44 hdr payload 8 bridge.count false
+    → n ≤ length body
+    → (flags hdr / 8 ≡ 0 → (need ≤ length h + n) × (payload ≡ take n body))
+    → (last : ℕ) × (suffix : Bytes) × (partial : Bool) × (used : ℕ)
+      × Walks 44 rest 8 bridge.count false last suffix partial used
+      × (partial ≡ false → UpperOK last suffix)
+walk_fragment h body rest hdr payload link need n bridge ext ok fits first =
+    let cases : (flags hdr / 8 ≡ 0) ⊎ (0 < flags hdr / 8) = omega in
+    elim cases [
+      | inl initial ↦
+          let info = first initial in
+          let onward = bridge.tail n info.0 fits in
+          (onward.0, onward.1, false, onward.2,
+           follow6 ext ok (λ _. initial) (rw info.1 onward.3), λ _. onward.4)
+      | inr nonzero ↦
+          (byte h link, payload, true, bridge.count + 1, partial6 ext ok nonzero, grind_qf)
+    ]
+
+pub frame6 : (h body : Bytes) (link id mtu off n need : ℕ) (more : Bool)
+    → Bridge h body link need → byte h 0 / 16 ≡ 6 → 40 ≤ length h
+    → ((link ≡ 6) ⊎ (40 ≤ link)) → link < length h
+    → mtu < length h + length body → length h + length body ≤ 65575
+    → id < 4294967296 → 0 < n → off % 8 ≡ 0 → off + n ≤ length body
+    → (more ≡ true → n % 8 ≡ 0) → (more ≡ false → off + n ≡ length body)
+    → (off ≡ 0 → need ≤ length h + n)
+    → let x = wire (fragment_header h false link id off more) (drop off (take (off + n) body)) false in
+      length x ≤ mtu → Extended x (desc_at x (length h) link)
+frame6 h body link id mtu off n need more bridge version room site inside oversized total
+    width positive aligned fits middle final enough limit =
+    let at = length h in
+    let payload = drop off (take (off + n) body) in
+    let x = wire (fragment_header h false link id off more) payload false in
+    let f = desc_at x at link in
+    let info = read_at h payload link id off more room site inside width aligned
+        (omega only (total, room, fits)) in
+    let ver : byte x 0 / 16 ≡ 6 = rw (info.9 0 (omega only room) (omega only site) (inl refl)) version in
+    let full = framed h payload link id off more room ver info.5
+        (omega only (limit, oversized, total)) in
+    let data_size : length payload ≡ n =
+        omega only (length-drop off (take (off + n) body), length-take_of_le (off + n) body fits, fits) in
+    let rest = drop at x in
+    let hdr = take 8 rest in
+    let size : length rest ≡ 8 + n = omega only (info.5, data_size, length-drop at x) in
+    let header_size = length-take_of_le 8 rest (omega only size) in
+    let next : byte rest 0 ≡ byte h link =
+        get_or-drop at x 0 0 ∙ ap (byte x) (omega) ∙ info.7 in
+    let ext : Link 44 rest (byte h link) hdr payload =
+        grind only (header_size, size, info.2, drop-drop 8 at x, next) in
+    let w = word x (at + 2) in
+    let marked : bit_and w 65528 ≡ off = info.0 in
+    let mf : not (eqb (bit_and w 1) 0) ≡ more = info.1 in
+    let decoded : flags hdr ≡ w =
+        grind only (get_or-take 8 rest 2 0 omega, get_or-take 8 rest 3 0 omega,
+            get_or-drop at x 2 0, get_or-drop at x 3 0) in
+    let ok : Allowed 44 hdr payload 8 bridge.count false =
+        grind only (decoded, mf, middle, positive, data_size, bridge.room) in
+    let real : bit_and w 65529 ≡ 0 → ⊥ = λ zeroes.
+        let bits = atomic w zeroes in
+        let none : more ≡ false = grind only (bits.1, mf) in
+        omega only (bits.0, marked, final none, oversized, info.5, data_size, limit) in
+    let found : Found x f link rest =
+        grind only (info.5, info.8, data_size, room, inside, size, real) in
+    let here : Locate x f link 44 rest = here6 ext found in
+    let start : flags hdr / 8 ≡ 0 → off ≡ 0 = λ initial.
+        let bits = bit_and-div-two-pow 3 w 65528 ∙ bit_and-two-pow-sub-one 13 (w / 8) in
+        omega only (bits, marked, initial, decoded, aligned) in
+    let path = walk_fragment h body rest hdr payload link need n bridge ext ok (omega only fits)
+        (λ initial. (enough (start initial), grind only (start initial))) in
+    let lead = bridge.lead x f path.0 path.1 path.2 path.3 (omega only info.5) info.8 info.9 path.4 here in
+    record {
+        frame = full; last = path.0; suffix = path.1; noninitial = path.2; used = path.3;
+        path = lead.0; upper = path.5; locate = lead.1
+    }
+
+-- Appending more emitted frames can never change the byte budget of the
+-- frame at offset zero.
+prior_room : (need : ℕ) (frames : List Bytes) (x : Bytes)
+    → FirstRoom false need (frames ++ [ x ]) → FirstRoom false need frames
+prior_room need [] x _ v first xs bad = absurd (grind_qf bad)
+prior_room need (y ∷ ys) x given v first xs head =
+    grind only (given refl y (ys ++ [ x ]) refl, head)
+
+add : (at link : ℕ) (frames : List Bytes) (x : Bytes)
+    → ChainFrames at link frames → Extended x (desc_at x at link)
+    → ChainFrames at link (frames ++ [ x ])
+add _ _ [] _ _ last = (last, tt)
+add at link (y ∷ ys) x prior last = (prior.0, add at link ys x prior.1 last)
+
+cuts6 : {h body copied : Bytes} {link mtu id off : ℕ} {frames : List Bytes}
+    → Cuts h body copied false link mtu id off frames → (need : ℕ)
+    → Bridge h body link need → byte h 0 / 16 ≡ 6 → 40 ≤ length h
+    → ((link ≡ 6) ⊎ (40 ≤ link)) → link < length h
+    → mtu < length h + length body → length h + length body ≤ 65575
+    → id < 4294967296 → FirstRoom false need frames → ChainFrames (length h) link frames
+cuts6 begin _ _ _ _ _ _ _ _ _ _ = tt
+cuts6 {h = h} {body = body} {link = link} {mtu = mtu} {id = id}
+    (append {off = off} {frames = frames} n more x prior positive aligned fits middle _ final limit emitted)
+    need bridge version room site inside oversized total width first =
+    let prev = cuts6 prior need bridge version room site inside oversized total width
+        (prior_room need frames x first) in
+    let payload = drop off (take (off + n) body) in
+    let size : length payload ≡ n = omega only (fits, length-drop off (take (off + n) body),
+        length-take_of_le (off + n) body fits) in
+    let info = read_at h payload link id off more room site inside width aligned
+        (omega only (fits, room, total)) in
+    let enough : off ≡ 0 → need ≤ length h + n = λ start.
+        let valid = first refl x [] (rw (zero prior start) refl) in
+        omega only (size, info.5, ap length emitted, valid) in
+    let good = frame6 h body link id mtu off n need more bridge version room site inside oversized total
+        width positive aligned fits middle final enough (rw (← emitted) limit) in
+    add (length h) link frames x prev (rw emitted good)
+
+pub frames6 : {input : Bytes} {mtu id need : ℕ} {frames : List Bytes}
+    (s : Split input mtu id frames) → s.v4 ≡ false → Bridge s.header s.body s.link need
+    → FirstRoom s.v4 need frames → 40 ≤ length s.header → ((s.link ≡ 6) ⊎ (40 ≤ s.link))
+    → s.link < length s.header → ChainFrames (length s.header) s.link frames
+frames6 {input = input} {mtu = mtu} {id = id} {need = need} {frames = frames}
+    s v6 bridge first room site inside =
+    let h = s.header in
+    let body = s.body in
+    let total = sym (ap length s.partition) ∙ length-append h body in
+    let cuts = subst (λ flag. Cuts h body s.copied flag s.link mtu id (length body) frames)
+        v6 s.complete in
+    elim s.framing [
+      | inl four ↦ absurd (grind only (v6, s.family, four.0, four.3, four.5,
+            get_elem?-eq-get_or input 0 {n = 0} (omega only (four.0, four.3))))
+      | inr six ↦
+          let leading : byte h 0 ≡ byte input 0 =
+              sym (get_or-append h body 0 0 (omega only room)) ∙ ap (λ ys. byte ys 0) s.partition in
+          cuts6 cuts need bridge (rw leading six.3) room site inside (omega only (total, s.oversized))
+              (omega only (total, six.1)) s.width (λ _. first v6)
+    ]

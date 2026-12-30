@@ -54,9 +54,11 @@ fragment and reject a mix of Not-ECT and ECN-capable fragments.
 
 ## When delivery is guaranteed
 
-For IPv4 or IPv6 with a terminal protocol right after the base header,
-a successful `fragment` call and delivery of its frames exactly once
-suffice. Any permutation works. [Admission.source](specs/Admission.antt)
+For both families, a successful `fragment` call and delivery of all its
+frames exactly once suffice. Any permutation works. For IPv6 with
+extensions, see [the general proof](#longer-ipv6-chains) below.
+
+For IPv4 and direct-terminal IPv6, [Admission.source](specs/Admission.antt)
 derives the following facts from `fragment.split` and the source profile.
 
 - [Shape](specs/Offsets.antt) bounds the IPv4 header and the padded
@@ -121,22 +123,56 @@ conditions under any permutation. [ChainWitness](proofs/ChainWitness.antt)
 checks the 73 output bytes for Hop-by-Hop, Routing, Fragment at byte 56,
 Destination Options and UDP, in both orders with or without a CE mark.
 
+### From a successful split to those conditions
+
+[IPv6.source](specs/IPv6.antt) starts with `fragment.split` and the
+IPv6 family. It derives the receive conditions for every chain the
+sender accepts. The following steps are proof terms.
+
+1. [Survey](specs/Survey.antt) joins the seven-step validated walk
+   with the sender's second traversal. Its trace updates the link
+   and split after Hop-by-Hop or Routing. [Send](proofs/Send.antt)
+   establishes that the first frame has room for the required bytes
+   plus the eight-byte Fragment header.
+2. [Sections](specs/Sections.antt) separates the repeated headers
+   from the suffix. [Replay](specs/Replay.antt) transports a valid
+   walk across equal header bytes. [Join](specs/Join.antt) and
+   [Splice](specs/Splice.antt) account for the changed link, the
+   extra step and the shorter body. Noninitial walks stop at Fragment.
+   The initial walk reaches the terminal with enough upper-layer bytes.
+3. [ChainFrame](specs/ChainFrame.antt) verifies each serialized frame.
+   [ChainBatch](specs/ChainBatch.antt) recovers the key, spans, payload
+   and original header. `IPv6.receive` gives `Arrivals` and exact input
+   bytes in any order, including when the original already carries CE.
+4. With source Hop Limit above one, [ChainFlight](specs/ChainFlight.antt)
+   derives eligibility for each frame. An external rule selects frames
+   by original bytes and cannot mark Not-ECT. [ChainRelay](specs/ChainRelay.antt)
+   preserves the receive conditions. `IPv6.forward` proves that the result
+   equals one hop on the input with CE if any arrival carries it. At
+   Hop Limit zero or one, `IPv6.expire` establishes expiry of every frame.
+
+[SourceWitness](proofs/SourceWitness.antt) instantiates the split for
+81 bytes with Hop-by-Hop, Routing, Destination Options and UDP. At MTU
+80 the two frames are 80 and 73 bytes long. Fragment starts at byte 56.
+The final span receives CE and arrives first. The proof fixes the final
+bytes including Hop Limit 63. [TestDriverIPv6SourceWitness](../oracle/relay_test.go)
+checks that the executable emits those frames and rejects MTU 79.
+
 ## Test boundary
 
-For arbitrary IPv6 extension chains we still require the received-byte
-conditions. Deriving them from a successful split and forwarding across
-all such chains remains open. No theorem guarantees a split for every
-source and MTU, network delivery, ID uniqueness or transport semantics.
+The theorems start from a successful split. An exact success criterion
+on the original input, ID and MTU remains open. Network delivery, ID
+uniqueness and transport semantics are caller responsibilities.
 
 [Delivery tests](../oracle/delivery_test.go) check 1,680 permutations
 and 59,520 incomplete, duplicate or substituted batches. The [hop
 matrix](../oracle/relay_test.go) compares the compiled sender, forwarder
-and receiver with independent Go bytes. Nine fixtures cover five hop
-counts and four ECN values. In each of the 180 cases the driver
-reassembles the untouched sender output and forwards the restored
-datagram as a baseline, including expiry. All 24 orders of four frames are exercised
-on live paths, including every CE subset for both ECT codepoints.
-For the forwarded fragments the matrix covers 22,032 successful assemblies, 27,216 inconsistent ECN
-rejections and 12 short-first-header rejections at the receiver.
-[Other tests](../oracle/fragment_test.go) cover maximum batches,
-conflicting keys and [upper-layer bounds](../docs/RFC.md).
+and receiver with independent Go bytes. Sixteen fixtures cover five
+hop counts and four ECN values. Of the 320 cases, 128 expire. Live
+cases exercise all 24 orders of four frames and every CE subset for
+both ECT codepoints. This gives 39,168 successful assemblies of
+forwarded fragments and 48,384 inconsistent ECN rejections. Separate
+checks reject 70 altered keys or offsets and 26 batches with truncated
+first headers. [Chain budget tests](../oracle/relay_test.go) exercise the walk limits.
+[Other tests](../oracle/fragment_test.go) cover maximum batches and
+[upper-layer bounds](../docs/RFC.md).

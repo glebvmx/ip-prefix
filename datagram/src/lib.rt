@@ -116,6 +116,9 @@ fn upper_size(upper: Upper<'_>) -> Result<usize, Error>
 // Position of the last per-fragment header's Next Header octet, and end
 // of that header. Include pre-routing Destination Options when present.
 fn layout6(p: Packet<'_>) -> Result<(usize, usize, usize), Error>
+    ensures survey {
+        (v : _) → result ≡ Ok v →
+        specs.Scanned (length p.raw.now) p.next p.payload.now v.0 v.1 v.2 }
     ensures direct { (v : _) → result ≡ Ok v → specs.Direct p.next → (v.1 ≡ 40) × (v.0 ≡ 6) }
     ensures first {
         (v : _) → result ≡ Ok v → specs.Direct p.next → (k : ℕ) →
