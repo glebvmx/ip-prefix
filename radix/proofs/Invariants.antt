@@ -1,0 +1,33 @@
+-- SPDX-License-Identifier: Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.rattler_radix.crate.given use bucket-given, impl-Radix-new-given, duplicate-given
+from Rattle.rattler_radix.specs use bucket as walk, scan, Addr, Index, side, Present
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌*◌
+from native.List use length
+from std.Option use Option, none
+from RattleOwnership.References use RefValue
+from std.Path use ◌≡◌
+
+abbrev pub bucket {𝓁} : bucket-given {𝓁, _}
+bucket = record {
+    loop-row = λ now. walk now.addr now.best now.row-iterator ≡ walk now.addr none now.rows.now;
+}
+
+abbrev pub impl-Radix-new {𝓁} : impl-Radix-new-given {𝓁, _}
+impl-Radix-new = record {
+    loop-row = λ now.
+        ((x : Addr) → scan x now.index (now.tree.find x) now.row-iterator ≡ scan x 0 none now.table.now)
+        × (now.index + length now.row-iterator ≡ length now.table.now);
+}
+
+abbrev pub impl-Radix-lookup-size : RefValue Index → Addr → ℕ
+impl-Radix-lookup-size self _ = 2 * self.now.size
+
+abbrev pub lookup_side-size : RefValue (Option Index) → Addr → ℕ
+lookup_side-size slot _ = suc (2 * (side slot.now).size)
+
+abbrev pub duplicate {𝓁} : duplicate-given {𝓁, _}
+duplicate = record {
+    loop-row = λ now. Present now.p now.row-iterator → Present now.p now.rows.now;
+}

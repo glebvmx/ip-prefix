@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Payload fragmentation and a bounded single-flow reassembly slot.
+//! Offsets and lengths are in bytes. Wire adapters own header validation.
+
+#![dialect(Rattle)]
+#![total]
+
+use core::marker::Model;
+use rattler_ip::IpAddr;
+
+#[derive(Clone, Copy)]
+pub struct Piece {
+    pub offset: usize,
+    pub len: usize,
+    pub more: bool,
+}
+
+impl Model for Piece {
+    ghost Value = { specs.Piece };
+    ghost Piece = { λ offset len more. record { offset = offset; len = len; more = more } };
+}
+
+/// Plan the next non-empty payload span. Include all serialized headers in
+/// header, including an IPv6 Fragment header when needed.
+pub fn next_piece(total: usize, offset: usize, mtu: usize, header: usize) -> Option<Piece>
+    ensures start { (p : specs.Piece) → result ≡ Some p → p.offset ≡ offset }
+    ensures start_aligned { (p : specs.Piece) → result ≡ Some p → p.offset % 8 ≡ 0 }
+    ensures limit { result ≢ None → total ≤ 65535 }
+    ensures progress { (p : specs.Piece) → result ≡ Some p → 0 < p.len }
+    ensures fit { (p : specs.Piece) → result ≡ Some p → header + p.len ≤ mtu }
+    ensures bound { (p : specs.Piece) → result ≡ Some p → offset + p.len ≤ total }
+    ensures aligned { (p : specs.Piece) → result ≡ Some p → p.more ≡ true → p.len % 8 ≡ 0 }
+    ensures tail { (p : specs.Piece) → result ≡ Some p → p.more ≡ false → offset + p.len ≡ total }
+    ensures middle { (p : specs.Piece) → result ≡ Some p → p.more ≡ true → offset + p.len < total }
+{
+    if total > 65535 || offset >= total || offset % 8 != 0 || header >= mtu {
+        return None;
+    }
+    let room = mtu - header;
+    let remaining = total - offset;
+    if remaining <= room {
+        return Some(Piece { offset, len: remaining, more: false });
+    }
+    let len = room / 8 * 8;
+    if len == 0 { return None; }
+    Some(Piece { offset, len, more: true })
+}
+
+#[derive(Clone, Copy)]
+pub struct FlowKey {
+    src: IpAddr,
+    dst: IpAddr,
+    id: u32,
+    protocol: u8,
+}
+
+impl Model for FlowKey {
+    ghost Value = { specs.Key };
+    ghost FlowKey = { λ src dst id protocol. record { src = src; dst = dst; id = id; protocol = protocol } };
+}
+
+fn same_addr(a: IpAddr, b: IpAddr) -> bool
+    ensures { result ≡ true ↔ a ≡ b }
+{
+    match (a, b) {
+        (IpAddr::V4(x), IpAddr::V4(y)) => x.to_bits() == y.to_bits(),
+        (IpAddr::V6(x), IpAddr::V6(y)) => x.to_bits() == y.to_bits(),
+        _ => false,
+    }
+}
+
+impl FlowKey {
+    pub fn new(src: IpAddr, dst: IpAddr, id: u32, protocol: u8) -> Option<FlowKey>
+        ensures key {
+            (k : specs.Key) → result ≡ Some k →
+            k ≡ record { src = src; dst = dst; id = id; protocol = protocol } }
+    {
+        if src.is_ipv4() != dst.is_ipv4() || (src.is_ipv4() && id > 65535) { return None; }
+        Some(FlowKey { src, dst, id, protocol })
+    }
+
+    fn matches(self, other: FlowKey) -> bool
+        ensures { result ≡ true ↔ self ≡ other }
+    {
+        self.id == other.id && self.protocol == other.protocol
+            && same_addr(self.src, other.src) && same_addr(self.dst, other.dst)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Status {
+    Pending,
+    Complete,
+    Foreign,
+    Invalid,
+    Overlap,
+    Expired,
+    Closed,
+}
+
+impl Model for Status {
+    ghost Value = { ℕ };
+    ghost Pending = { 0 };
+    ghost Complete = { 1 };
+    ghost Foreign = { 2 };
+    ghost Invalid = { 3 };
+    ghost Overlap = { 4 };
+    ghost Expired = { 5 };
+    ghost Closed = { 6 };
+}
+
+#[derive(Drop)]
+pub struct Reassembly {
+    key: FlowKey,
+    deadline: u64,
+    buffer: Vec<u8>,
+    used: Vec<bool>,
+    count: usize,
+    high: usize,
+    end: usize,
+    closed: bool,
+    ghost space: { length used ≡ length buffer },
+    ghost accounted: { count ≤ length buffer },
+    ghost highest: { high ≤ length buffer },
+    ghost length_bound: { end ≤ length buffer },
+    ghost horizon: { end ≡ 0 ⊎ high ≤ end },
+}
+
+impl Model for Reassembly {
+    ghost Value = { specs.Slot };
+    ghost Reassembly = {
+        λ key deadline buffer used count high end closed. record {
+            key = key; deadline = deadline; buffer = buffer; used = used;
+            count = count; high = high; end = end; closed = closed
+        }
+    };
+}
+
+fn place(buffer: &mut [u8], offset: usize, bytes: &[u8])
+    requires { offset + length bytes.now ≤ length buffer.old }
+    ensures { buffer.new ≡ specs.place buffer.old offset bytes.now }
+{
+    let (_, tail) = buffer.split_at_mut(offset);
+    let (destination, _) = tail.split_at_mut(bytes.len());
+    destination.copy_from_slice(bytes);
+}
+
+fn paint(marks: &mut [bool])
+    ensures { marks.new ≡ specs.ones (length marks.old) }
+{
+    marks.fill(true);
+}
+
+fn mark(used: &mut [bool], offset: usize, n: usize)
+    requires { offset + n ≤ length used.old }
+    ensures { used.new ≡ specs.mark used.old offset n }
+{
+    let (_, tail) = used.split_at_mut(offset);
+    let (span, _) = tail.split_at_mut(n);
+    paint(span);
+}
+
+fn overlap(marks: &[bool]) -> bool
+    ensures { result ≡ false → specs.Vacant marks.now }
+{
+    marks.contains(&true)
+}
+
+fn full(marks: &[bool]) -> bool
+    ensures { result ≡ true → specs.Filled marks.now }
+{
+    !marks.contains(&false)
+}
+
+fn store(buffer: &mut [u8], used: &mut [bool], offset: usize, bytes: &[u8])
+    requires memory { offset + length bytes.now ≤ length buffer.old }
+    requires space { offset + length bytes.now ≤ length used.old }
+    requires vacant { specs.Vacant (take (length bytes.now) (drop offset used.old)) }
+    ensures update { buffer.new ≡ specs.place buffer.old offset bytes.now }
+    ensures flags { used.new ≡ specs.mark used.old offset (length bytes.now) }
+    ensures kept { specs.Kept buffer.old used.old buffer.new used.new }
+    ensures stored { specs.Stored buffer.new used.new offset bytes.now }
+{
+    mark(used, offset, bytes.len());
+    place(buffer, offset, bytes);
+}
+
+impl Reassembly {
+    /// The capacity is a payload budget. Subtract any IPv4 options or
+    /// pre-fragment IPv6 extension headers before choosing this bound.
+    pub fn new(key: FlowKey, capacity: usize, deadline: u64) -> Option<Reassembly>
+        ensures bound { (s : specs.Slot) → result ≡ Some s → length s.buffer ≡ capacity }
+        ensures owner { (s : specs.Slot) → result ≡ Some s → s.key ≡ key }
+        ensures empty { (s : specs.Slot) → result ≡ Some s → s.count ≡ 0 }
+        ensures expiry { (s : specs.Slot) → result ≡ Some s → s.deadline ≡ deadline }
+        ensures initial { (s : specs.Slot) → result ≡ Some s → s.used ≡ specs.zeros capacity }
+        ensures limit { result ≢ None → 0 < capacity × capacity ≤ 65535 }
+    {
+        let limit = if key.src.is_ipv4() { 65515 } else { 65535 };
+        if capacity == 0 || capacity > limit { return None; }
+        Some(Reassembly {
+            key, deadline, buffer: vec![0u8; capacity], used: vec![false; capacity],
+            count: 0, high: 0, end: 0, closed: false,
+        })
+    }
+
+    fn discard(&mut self)
+        ensures owner { self.new.key ≡ self.old.key }
+        ensures expiry { self.new.deadline ≡ self.old.deadline }
+        ensures closed { self.new.closed ≡ true }
+        ensures empty { self.new.buffer ≡ [] }
+        ensures reset { self.new.used ≡ [] }
+    {
+        self.closed = true;
+        self.buffer = Vec::new();
+        self.used = Vec::new();
+        self.count = 0;
+        self.high = 0;
+        self.end = 0;
+    }
+
+    /// Expire once, at the fixed absolute deadline. No fragment renews it.
+    pub fn expire(&mut self, now: u64) -> bool
+        ensures owner { self.new.key ≡ self.old.key }
+        ensures expiry { self.new.deadline ≡ self.old.deadline }
+        ensures when { result ≡ (not self.old.closed && leb self.old.deadline now) }
+        ensures closed { result ≡ true → self.new.closed ≡ true }
+        ensures released { result ≡ true → self.new.buffer ≡ [] }
+        ensures released_marks { result ≡ true → self.new.used ≡ [] }
+        ensures unchanged { result ≡ false → self.new ≡ self.old }
+    {
+        if self.closed || now < self.deadline { return false; }
+        self.discard();
+        true
+    }
+
+    /// Available until explicitly expired or the slot is dropped.
+    pub fn payload(&self) -> Option<&[u8]>
+        ensures complete { result ≢ None → self.now.count ≡ self.now.end }
+        ensures nonempty { result ≢ None → 0 < self.now.end }
+        ensures active { result ≢ None → self.now.closed ≡ false }
+        ensures contents { (s : _) → result ≡ Some s → s.now ≡ take self.now.end self.now.buffer }
+        ensures contains_all { result ≢ None → self.now.high ≤ self.now.end }
+        ensures no_gaps {
+            (s : _) → result ≡ Some s → (i : ℕ) → i < length s.now → specs.Occupied self.now.used i
+        }
+    {
+        if self.closed || self.end == 0 || self.count != self.end {
+            return None;
+        }
+        if !full(self.used.as_slice().split_at(self.end).0) { return None; }
+        Some(&self.buffer[..self.end])
+    }
+
+    /// A wrong key cannot mutate this slot. Invalid or overlapping fragments
+    /// for the same key discard the incomplete datagram and release storage.
+    pub fn insert(&mut self, key: FlowKey, offset: usize, more: bool, payload: &[u8], now: u64) -> Status
+        ensures owner { self.new.key ≡ self.old.key }
+        ensures fixed { self.new.deadline ≡ self.old.deadline }
+        ensures foreign { key ≢ self.old.key → result ≡ 2 }
+        ensures isolate { result ≡ 2 → self.new ≡ self.old }
+        ensures exact { result ≤ 1 → self.new.buffer ≡ specs.place self.old.buffer offset payload.now }
+        ensures count { result ≤ 1 → self.new.count ≡ self.old.count + length payload.now }
+        ensures fresh { result ≤ 1 → now < self.old.deadline }
+        ensures flow { result ≤ 1 → key ≡ self.old.key }
+        ensures complete { result ≡ 1 → self.new.count ≡ self.new.end }
+        ensures previous { result ≤ 1 → self.old.high ≤ self.new.high }
+        ensures current { result ≤ 1 → offset + length payload.now ≤ self.new.high }
+        ensures no_truncation { result ≡ 1 → self.new.high ≤ self.new.end }
+        ensures bytes_fit { result ≤ 1 → offset + length payload.now ≤ length self.old.buffer }
+        ensures marks_fit { result ≤ 1 → offset + length payload.now ≤ length self.old.used }
+        ensures distinct { result ≤ 1 → specs.Vacant (take (length payload.now) (drop offset self.old.used)) }
+        ensures marks { result ≤ 1 → self.new.used ≡ specs.mark self.old.used offset (length payload.now) }
+        ensures kept { result ≤ 1 → specs.Kept self.old.buffer self.old.used self.new.buffer self.new.used }
+        ensures stored { result ≤ 1 → specs.Stored self.new.buffer self.new.used offset payload.now }
+        ensures released { 3 ≤ result → result ≤ 5 → self.new.buffer ≡ [] }
+        ensures reset { 3 ≤ result → result ≤ 5 → self.new.used ≡ [] }
+        ensures closed { 3 ≤ result → result ≤ 5 → self.new.closed ≡ true }
+    {
+        if !self.key.matches(key) { return Status::Foreign; }
+        if self.expire(now) { return Status::Expired; }
+        if self.closed || (self.end != 0 && self.count == self.end) {
+            return Status::Closed;
+        }
+        let n = payload.len();
+        if n == 0 || offset % 8 != 0 || (more && n % 8 != 0)
+            || offset > self.buffer.len() || n > self.buffer.len() - offset
+        {
+            self.discard();
+            return Status::Invalid;
+        }
+        let end = offset + n;
+        let marks = self.used.as_slice().split_at(offset).1.split_at(n).0;
+        if overlap(marks) {
+            self.discard();
+            return Status::Overlap;
+        }
+        if (more && end == self.buffer.len()) || (self.end != 0 && (!more || end > self.end))
+            || (!more && end < self.high) || n > self.buffer.len() - self.count
+        {
+            self.discard();
+            return Status::Invalid;
+        }
+        if !more { self.end = end; }
+        if end > self.high { self.high = end; }
+        store(self.buffer.as_mut_slice(), self.used.as_mut_slice(), offset, payload);
+        self.count += n;
+        if self.count == self.end { Status::Complete } else { Status::Pending }
+    }
+}

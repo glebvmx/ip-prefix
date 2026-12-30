@@ -1,0 +1,112 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Bool use Bool, true, false, true≢false
+from std.List use List, ◌++◌
+from std.Logic use inl, inr, ◌⊎◌
+from native.List use
+    length, drop, take, replicate, get_or, get_or-append, get_or-append_right,
+    get_or-drop, get_or-replicate, get_or-take, length-drop, length-take_of_le, length-replicate
+
+abbrev pub place : {A : Type 0} → List A → ℕ → List A → List A
+place original offset bytes = take offset original ++ (bytes ++ drop (length bytes) (drop offset original))
+
+abbrev pub mark : List Bool → ℕ → ℕ → List Bool
+mark used offset n = place used offset (replicate n true)
+
+abbrev pub Vacant : List Bool → Type 0
+Vacant marks = (i : ℕ) → i < length marks → get_or marks i false ≡ false
+
+abbrev pub Filled : List Bool → Type 0
+Filled marks = (i : ℕ) → i < length marks → get_or marks i false ≡ true
+
+abbrev pub Occupied : List Bool → ℕ → Type 0
+Occupied marks i = get_or marks i false ≡ true
+
+abbrev pub ones : ℕ → List Bool
+ones n = replicate n true
+
+abbrev pub zeros : ℕ → List Bool
+zeros n = replicate n false
+
+-- 'Kept' quantifies over all previously accepted bytes, even if they
+-- arrived out of order. Each keeps its value and its occupied mark.
+abbrev pub Kept : List ℕ → List Bool → List ℕ → List Bool → Type 0
+Kept old marks new updated =
+    (i : ℕ) → get_or marks i false ≡ true →
+       (get_or updated i false ≡ true) × (get_or new i 0 ≡ get_or old i 0)
+
+abbrev pub Stored : List ℕ → List Bool → ℕ → List ℕ → Type 0
+Stored new updated off bytes =
+    (i : ℕ) → i < length bytes →
+       (get_or updated (off + i) false ≡ true) × (get_or new (off + i) 0 ≡ get_or bytes i 0)
+
+mod _ {A : Type 0} where
+  inside : (xs : List A) (off : ℕ) (ys : List A) (d : A) (i : ℕ)
+      → off ≤ length xs → i < length ys
+      → get_or (place xs off ys) (off + i) d ≡ get_or ys i d
+  inside xs off ys d i fit small =
+      let front = take off xs in
+      let rest = drop (length ys) (drop off xs) in
+      let f = length-take_of_le off xs fit in
+      get_or-append_right front (ys ++ rest) d (off + i) (omega only f)
+      ∙ ap (λ j. get_or (ys ++ rest) j d) (omega only f)
+      ∙ get_or-append ys rest d i small
+
+  outside : (xs : List A) (off : ℕ) (ys : List A) (d : A) (i : ℕ)
+      → off ≤ length xs → (i < off) ⊎ (off + length ys ≤ i)
+      → get_or (place xs off ys) i d ≡ get_or xs i d
+  outside xs off ys d i fit (inl before) =
+      let f = length-take_of_le off xs fit in
+      get_or-append (take off xs) (ys ++ drop (length ys) (drop off xs)) d i (omega only (before, f))
+      ∙ get_or-take off xs i d before
+  outside xs off ys d i fit (inr after) =
+      let front = take off xs in
+      let rest = drop (length ys) (drop off xs) in
+      let f = length-take_of_le off xs fit in
+      let k = i - length front - length ys in
+      get_or-append_right front (ys ++ rest) d i (omega only (after, f))
+      ∙ get_or-append_right ys rest d (i - length front) (omega only (after, f))
+      ∙ get_or-drop (length ys) (drop off xs) k d
+      ∙ get_or-drop off xs (length ys + k) d
+      ∙ ap (λ j. get_or xs j d) (omega only (after, f))
+
+pub stored : (old : List ℕ) (marks : List Bool) (off : ℕ) (bytes : List ℕ)
+    → off ≤ length old → off ≤ length marks
+    → Stored (place old off bytes) (mark marks off (length bytes)) off bytes
+stored old marks off bytes fits space i small =
+    let n = length bytes in
+    let len = length-replicate n true in
+    (inside marks off (ones n) false i space (omega only (len, small))
+     ∙ get_or-replicate true false n small, inside old off bytes 0 i fits small)
+
+separate : (marks : List Bool) (off n i : ℕ)
+    → off + n ≤ length marks → Vacant (take n (drop off marks))
+    → get_or marks i false ≡ true → (i < off) ⊎ (off + n ≤ i)
+separate marks off n i fit vacant used =
+  elim (order i off n) [
+    inl out ↦ out
+  | inr within ↦
+    let len = length-take_of_le n (drop off marks) (omega only (fit, length-drop off marks)) in
+    let j = i - off in
+    let free = vacant j (omega only (within, len)) in
+    let index : off + j ≡ i = omega only within in
+    let at = get_or-take n (drop off marks) j false (omega only within)
+        ∙ get_or-drop off marks j false
+        ∙ ap (λ k. get_or marks k false) index in
+    absurd (true≢false (sym used ∙ sym at ∙ free))
+  ]
+  where
+    order : (i off n : ℕ) → ((i < off) ⊎ (off + n ≤ i)) ⊎ ((off ≤ i) × (i < off + n))
+    order i off n = omega
+
+pub kept : (old : List ℕ) (marks : List Bool) (off : ℕ) (bytes : List ℕ)
+    → off ≤ length old → off + length bytes ≤ length marks
+    → Vacant (take (length bytes) (drop off marks))
+    → Kept old marks (place old off bytes) (mark marks off (length bytes))
+kept old marks off bytes fits space vacant i used =
+    let n = length bytes in
+    let out = separate marks off n i space vacant used in
+    let flags = outside marks off (ones n) false i (omega only space)
+          (omega only (out, length-replicate n true)) in
+    (flags ∙ used, outside old off bytes 0 i fits out)

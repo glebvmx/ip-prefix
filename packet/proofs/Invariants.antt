@@ -1,0 +1,25 @@
+-- SPDX-License-Identifier: Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.rattler_packet.crate.given use ipv4_options-given, validate_tlvs-given, walk-given
+from Prim.Native.Nat use ◌≤◌
+from native.List use length
+
+abbrev pub ipv4_options {𝓁} : ipv4_options-given {𝓁, _}
+ipv4_options = record {
+    loop-bytes = λ now. length now.bytes.now ≤ length now.args.bytes.now;
+    loop-bytes-measure = λ now. length now.bytes;
+    loop-byte = λ now. Unit {0};
+}
+
+abbrev pub validate_tlvs {𝓁} : validate_tlvs-given {𝓁, _}
+validate_tlvs = record {
+    loop-bytes = λ now. length now.bytes.now ≤ length now.args.bytes.now;
+    loop-bytes-measure = λ now. length now.bytes;
+}
+
+abbrev pub walk {𝓁} : walk-given {𝓁, _}
+walk = record {
+    loop-protocol = λ now. now.count ≤ now.limit;
+    loop-protocol-measure = λ now. length now.data;
+}

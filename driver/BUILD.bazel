@@ -6,6 +6,10 @@ rattle_binary(
     name = "driver",
     deps = [
         "//:rattler_ip",
+        "//forward:rattler_forward",
+        "//packet:rattler_packet",
+        "//datagram:rattler_datagram",
+        "//radix:rattler_radix",
         "@rattle//library/std",
     ],
 )

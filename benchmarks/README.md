@@ -24,7 +24,7 @@ result cannot stand in for the full matrix.
 The generator in [inputs.go](inputs.go) starts a PCG stream with a fixed seed
 for each family. Both native processes receive the same file. Each record is
 4 or 16 network-order address bytes and an unsigned byte for the bit count.
-Only LPM appends queries. Each raw observation records the input SHA-256.
+Both lookup modes append queries. Each raw observation records the input SHA-256.
 
 | Case | Operation |
 |---|---|
@@ -33,7 +33,8 @@ Only LPM appends queries. Each raw observation records the input SHA-256.
 | mask | Return a prefix with host bits zeroed |
 | contains, overlaps, intersection | Test a pair or return its intersection |
 | aggregate | Aggregate a whole table of shuffled-address sibling groups with duplicates |
-| lpm | Look up one address in the entire table with a linear scan |
+| lpm | Look up one address with a linear scan in both languages |
+| radix | Look up one address with a prebuilt Rattler index and the linear Go reference |
 
 Each family uses 32,768 scalar rows covering every legal prefix length. Pairs
 alternate equal addresses and addresses with a different high bit. The four
@@ -90,3 +91,15 @@ They do not establish a proof of correctness.
 - `environment.txt` identifies the CPU, Go runtime, executables and probe
   list. Keep it with both CSV files and the release verification manifest.
   Only a process exiting successfully after the entire matrix counts as a run.
+
+## Indexed workloads
+
+The 0.2 matrix has 54 cases, including 16 matched pairs of `lpm` and
+`radix` cases. Each pair has byte-identical table and query fixtures.
+The public job compares their input digests and result fingerprints.
+The Go column is the same independent linear oracle in both cases.
+The radix timer and heap phase exclude construction. Peak RSS includes
+the input, prefix table and live index. The prefix stride alone cannot
+measure index memory. Million-row batches have eight queries, so small
+indexed latencies are sensitive to clock and cache effects. Results
+come from a shared host. They should not be used as latency guarantees.

@@ -8,6 +8,9 @@ use rattler_ip::{
     IpAddr, Prefix, aggregate, cidr_contains, format_prefix, from_octets,
     lpm, parse_addr, parse_prefix, unmap,
 };
+use rattler_datagram::{fragment, reassemble};
+use rattler_packet::{build, forward, parse, walk, Error};
+use rattler_radix::Radix;
 
 fn bgp() -> Option<bool> {
     // Keep path attributes in the caller's table. The index survives ties.
@@ -80,11 +83,51 @@ fn hop_nos_core() -> Option<bool> {
         && policy_prefix("::ffff:192.0.2.0/120").is_none())
 }
 
+// Source fragments traverse the IP hop separately. At the receiving end
+// the complete datagram must equal the single-hop result byte for byte.
+fn pipeline(v6: bool) -> Option<bool> {
+    let (source, destination, network, fallback) = if v6 {
+        ("2001:db8::1", "2001:db8:1::17", "2001:db8:1::/48", "::/0")
+    } else {
+        ("192.0.2.1", "198.51.100.17", "198.51.100.0/24", "0.0.0.0/0")
+    };
+    let table = [parse_prefix(fallback)?, parse_prefix(network)?, parse_prefix(network)?];
+    let routes = Radix::new(&table);
+    let source = parse_addr(source)?;
+    let destination = parse_addr(destination)?;
+    let mut payload = Vec::new();
+    if v6 { payload.extend_from_slice(&[253, 0, 1, 4, 0, 0, 0, 0]); }
+    payload.extend_from_slice(&[0x5a; 3000]);
+    let kind = if v6 { 0 } else { 253 };
+    let mut raw = build(source, destination, 2, kind, &[], &payload).ok()?;
+    let mut parts = fragment(&raw, 1280, if v6 { 0x12345678 } else { 0 }).ok()?;
+    if parts.len() != 3 { return Some(false); }
+    for part in &mut parts {
+        let view = parse(part).ok()?;
+        let (index, _) = routes.lookup(view.destination())?;
+        if index != 1 || view.hops() != 2 { return Some(false); }
+        forward(part).ok()?;
+    }
+    parts.reverse();
+    let mut joined = reassemble(&parts).ok()?;
+    forward(&mut raw).ok()?;
+    if joined.as_slice() != raw.as_slice() { return Some(false); }
+    let view = parse(&joined).ok()?;
+    if view.hops() != 1 || view.payload() != payload.as_slice() { return Some(false); }
+    if v6 {
+        let upper = walk(view, 8).ok()?;
+        if upper.protocol != 253 || upper.data.len() != 3000 { return Some(false); }
+    }
+    Some(matches!(forward(&mut joined), Err(Error::Expired)) && joined.as_slice() == raw.as_slice())
+}
+
 fn main() -> u8 {
     if bgp() != Some(true) { return 1; }
     if arp() != Some(true) { return 2; }
     if !acl() { return 3; }
     if hop_nos() != Some(true) { return 4; }
     if hop_nos_core() != Some(true) { return 5; }
+    if pipeline(false) != Some(true) { return 6; }
+    if pipeline(true) != Some(true) { return 7; }
     0
 }

@@ -1,0 +1,188 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌%◌, ◌<◌, ◌≤◌
+pub from Rattle.rattler_ip.specs.Network use Addr, Prefix, member, block, width, number, subnet
+pub from Rattle.rattler_ip.specs.Search use scan, step
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use refl, sym, ◌≡◌, ◌∙◌
+from Rattle.rattler_ip.specs.Laws use covered
+from std.Logic use inl, inr, ◌⊎◌
+
+abbrev pub Entry : Type 0
+Entry = ℕ × Prefix
+
+abbrev pub Winner : Type 0
+Winner = Option Entry
+
+abbrev pub direction : Addr → ℕ → Bool
+direction x d = ltb d (width x) && eqb (block (width x) (d + 1) (number x) % 2) 1
+
+abbrev pub bucket : Addr → Winner → List Entry → Winner
+bucket x best [] = best
+bucket x best (e ∷ tail) = bucket x (step x e.0 best e.1) tail
+
+-- A link at depth d can only supply a more specific candidate than d.
+abbrev pub deeper : ℕ → Winner → Winner
+deeper d none = none
+deeper d (some e) = cond (ltb d e.1.bits) (some e) none
+
+abbrev pub prefer : Winner → Winner → Winner
+prefer incumbent none = incumbent
+prefer none (some e) = some e
+prefer (some a) (some b) = cond (ltb a.1.bits b.1.bits) (some b) (some a)
+
+pub record Index : Type 0 where
+    pub find : Addr → Winner
+    pub size : ℕ
+
+abbrev pub empty : Index
+empty = record { find = λ _. none; size = 1 }
+
+abbrev pub side : Option Index → Index
+side none = record { find = λ _. none; size = 0 }
+side (some t) = t
+
+abbrev pub child : ℕ → Option Index → Option Index → Addr → Winner
+child d zero one x = cond (direction x d) ((side one).find x) ((side zero).find x)
+
+abbrev pub node : ℕ → List Entry → Option Index → Option Index → Index
+node d rows zero one = record {
+  find = λ x. prefer (bucket x none rows) (deeper d (child d zero one x));
+  size = suc ((side zero).size + (side one).size);
+}
+
+abbrev pub Adds : Index → Index → ℕ → Prefix → Type 0
+Adds old new i p = (x : Addr) → new.find x ≡ step x i (old.find x) p
+
+
+-- Every address matching a prefix shares its decisions down to its bit count.
+pub same_side : (x : Addr) (p : Prefix) (d : ℕ) → d < p.bits → member p x ≡ true
+    → direction p.addr d ≡ direction x d
+same_side x p d depth hit =
+    let q : Prefix = record { addr = p.addr; bits = d + 1 } in
+    let shares = covered p q x (grind only depth) hit in
+    grind only shares
+
+decide : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+decide true = inl refl
+decide false = inr refl
+
+-- A row appended to the local bucket is last in local insertion order.
+appended : (x : Addr) (best : Winner) (rows : List Entry) (i : ℕ) (p : Prefix)
+    → bucket x best (rows ++ [ (i, p) ]) ≡ step x i (bucket x best rows) p
+appended x best [] i p = refl
+appended x best (e ∷ rest) i p = appended x (step x e.0 best e.1) rest i p
+
+-- Appending a row to the end of the chosen subtree preserves tie order.
+under : (x : Addr) (d : ℕ) (local prev : Winner) (i : ℕ) (p : Prefix)
+    → d < p.bits
+    → prefer local (deeper d (step x i prev p)) ≡ step x i (prefer local (deeper d prev)) p
+under x d none none i p depth = grind_qf
+under x d none (some b) i p depth = grind_qf
+under x d (some a) none i p depth = grind_qf
+under x d (some a) (some b) i p depth = grind_qf
+
+-- A short row inserted into a split node cannot tie a winner from below.
+above : (x : Addr) (d : ℕ) (local prev : Winner) (i : ℕ) (p : Prefix)
+    → p.bits ≤ d
+    → prefer (step x i local p) (deeper d prev) ≡ step x i (prefer local (deeper d prev)) p
+above x d none none i p depth = grind_qf
+above x d none (some b) i p depth = grind_qf
+above x d (some a) none i p depth = grind_qf
+above x d (some a) (some b) i p depth = grind_qf
+
+pub add_here : (d : ℕ) (rows : List Entry) (zero one : Option Index) (i : ℕ) (p : Prefix)
+    → (p.bits ≤ d) ⊎ ((zero ≡ none) × (one ≡ none))
+    → Adds (node d rows zero one) (node d (rows ++ [ (i, p) ]) zero one) i p
+add_here d rows zero one i p (inl short) x =
+    rw (appended x none rows i p) (above x d (bucket x none rows) (child d zero one x) i p short)
+add_here d rows zero one i p (inr leaf) x =
+    rw (leaf.0, leaf.1) (elim (decide (direction x d)) [
+        inl is_one ↦ rw is_one (appended x none rows i p)
+      | inr is_zero ↦ rw is_zero (appended x none rows i p)
+    ])
+
+pub add_one : (d : ℕ) (rows : List Entry) (zero one branch : Option Index) (i : ℕ) (p : Prefix)
+    → d < p.bits → direction p.addr d ≡ true → Adds (side one) (side branch) i p
+    → Adds (node d rows zero one) (node d rows zero branch) i p
+add_one d rows zero one branch i p depth next rec x =
+    elim (decide (direction x d)) [
+      inl is_one ↦ rw (is_one, rec x) (under x d (bucket x none rows) ((side one).find x) i p depth)
+    | inr is_zero ↦ elim (decide (member p x)) [
+        inl hit ↦ absurd (grind only (next, is_zero, same_side x p d depth hit))
+      | inr miss ↦ rw (is_zero, miss) refl
+      ]
+    ]
+
+pub add_zero : (d : ℕ) (rows : List Entry) (zero one branch : Option Index) (i : ℕ) (p : Prefix)
+    → d < p.bits → direction p.addr d ≡ false → Adds (side zero) (side branch) i p
+    → Adds (node d rows zero one) (node d rows branch one) i p
+add_zero d rows zero one branch i p depth next rec x =
+    elim (decide (direction x d)) [
+      inr is_zero ↦ rw (is_zero, rec x) (under x d (bucket x none rows) ((side zero).find x) i p depth)
+    | inl is_one ↦ elim (decide (member p x)) [
+        inl hit ↦ absurd (grind only (next, is_one, same_side x p d depth hit))
+      | inr miss ↦ rw (is_one, miss) refl
+      ]
+    ]
+
+pub data Present : Prefix → List Entry → Type 0 where
+  at_head : (p : Prefix) (e : Entry) (tail : List Entry) → p.bits ≡ e.1.bits → subnet p e.1 ≡ true
+    → Present p (e ∷ tail)
+  farther : (p : Prefix) (e : Entry) (tail : List Entry) → Present p tail → Present p (e ∷ tail)
+
+abbrev Enough : Prefix → Winner → Type 0
+Enough p none = ⊥
+Enough p (some e) = p.bits ≤ e.1.bits
+
+holds : (x : Addr) (p : Prefix) (prior : Winner) (e : Entry) → Enough p prior
+    → Enough p (step x e.0 prior e.1)
+holds x p none e v = absurd v
+holds x p (some a) e v =
+    elim (decide (member e.1 x && ltb a.1.bits e.1.bits)) [
+      inl take_it ↦ rw take_it (grind only (v, take_it))
+    | inr skip_it ↦ rw skip_it v
+    ]
+
+started : (x : Addr) (p : Prefix) (prior : Winner) (e : Entry) → member e.1 x ≡ true
+    → p.bits ≡ e.1.bits → Enough p (step x e.0 prior e.1)
+started x p none e hit eq = rw hit (omega only eq)
+started x p (some a) e hit eq =
+    elim (decide (member e.1 x && ltb a.1.bits e.1.bits)) [
+      inl take_it ↦ rw take_it (omega only eq)
+    | inr skip_it ↦ rw skip_it (grind only (hit, eq, skip_it))
+    ]
+
+keep : (x : Addr) (p : Prefix) (prior : Winner) (rows : List Entry) → Enough p prior
+    → Enough p (bucket x prior rows)
+keep x p prior [] v = v
+keep x p prior (e ∷ tail) v = keep x p (step x e.0 prior e.1) tail (holds x p prior e v)
+
+found : (x : Addr) (prior : Winner) {p : Prefix} {rows : List Entry} → Present p rows
+    → member p x ≡ true → Enough p (bucket x prior rows)
+found x prior (at_head p e tail eq sub) hit = keep x p (step x e.0 prior e.1) tail
+    (started x p prior e (covered p e.1 x sub hit) eq)
+found x prior (farther p e tail later) hit = found x (step x e.0 prior e.1) later hit
+
+in_bucket : (x : Addr) (i : ℕ) (p : Prefix) (local below : Winner)
+    → Enough p local → prefer local below ≡ step x i (prefer local below) p
+in_bucket x i p none _ v = absurd v
+in_bucket x i p (some a) none v = grind_qf
+in_bucket x i p (some a) (some b) v = grind_qf
+
+pub duplicate : (d : ℕ) (rows : List Entry) (zero one : Option Index) (i : ℕ) (p : Prefix)
+    → Present p rows → Adds (node d rows zero one) (node d rows zero one) i p
+duplicate d rows zero one i p prior x = elim (decide (member p x)) [
+    inl hit ↦ in_bucket x i p (bucket x none rows) (deeper d (child d zero one x)) (found x none prior hit)
+  | inr miss ↦ rw miss refl
+  ]
+
+-- Compose the three executable postconditions for the same table and query.
+pub equivalence : (table : List Prefix) (built : Index) (x : Addr) (fast linear : Winner)
+    → ((a : Addr) → built.find a ≡ scan a 0 none table)
+    → fast ≡ built.find x → linear ≡ scan x 0 none table
+    → fast ≡ linear
+equivalence table built x fast linear constructed looked scanned =
+    looked ∙ constructed x ∙ sym scanned

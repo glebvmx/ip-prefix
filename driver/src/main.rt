@@ -10,6 +10,10 @@ use rattler_ip::{
 };
 use std::io::{self, Read, Write};
 use std::str;
+use rattler_forward::{checksum, replace_word};
+use rattler_packet::{parse, walk, forward, build};
+use rattler_radix::Radix;
+use rattler_datagram::{fragment, reassemble};
 
 // A million IPv6 prefixes occupy 18,000,000 bytes on the wire.
 const MAX_FRAME: usize = 32 * 1024 * 1024;
@@ -115,6 +119,76 @@ fn dispatch(op: u8, input: &[u8]) -> Option<Vec<u8>> {
             out.extend_from_slice(&index.to_be_bytes());
         }
         10 => put_addr(&mut out, from_octets(input)?),
+        11 => {
+            let (addr, rest) = read_addr(input)?;
+            let table = read_table(rest)?;
+            match Radix::new(&table).lookup(addr) {
+                Some((i, p)) => {
+                    out.extend_from_slice(&u32::try_from(i).ok()?.to_be_bytes());
+                    put_prefix(&mut out, p);
+                }
+                None => out.extend_from_slice(&u32::MAX.to_be_bytes()),
+            }
+        }
+        12 => out.extend_from_slice(&checksum(input).to_be_bytes()),
+        13 => {
+            let &[a, b, c, d, e, f] = input else { return None; };
+            let value = replace_word(u16::from_be_bytes([a,b]), u16::from_be_bytes([c,d]), u16::from_be_bytes([e,f]));
+            out.extend_from_slice(&value.to_be_bytes());
+        }
+        14 => {
+            let packet = parse(input).ok()?;
+            put_addr(&mut out, packet.source());
+            put_addr(&mut out, packet.destination());
+            out.push(packet.hops());
+            out.push(packet.next_header());
+            out.push(packet.header().len() as u8);
+            let mut encoded = vec![0u8; input.len()];
+            if !packet.emit_into(&mut encoded) { return None; }
+            out.extend_from_slice(&encoded);
+        }
+        15 => {
+            out.extend_from_slice(input);
+            forward(&mut out).ok()?;
+        }
+        16 => {
+            let upper = walk(parse(input).ok()?, 8).ok()?;
+            out.push(upper.protocol);
+            out.push(upper.count);
+            out.extend_from_slice(upper.data);
+        }
+        17 => {
+            let (src, rest) = read_addr(input)?;
+            let (dst, rest) = read_addr(rest)?;
+            let (&hops, rest) = rest.split_first()?;
+            let (&proto, rest) = rest.split_first()?;
+            let (&length, rest) = rest.split_first()?;
+            let (options, payload) = rest.split_at_checked(length as usize)?;
+            return build(src, dst, hops, proto, options, payload).ok();
+        }
+        18 => {
+            let (head, raw) = input.split_at_checked(6)?;
+            let mtu = u16::from_be_bytes([head[0], head[1]]);
+            let id = u32::from_be_bytes([head[2], head[3], head[4], head[5]]);
+            for part in &fragment(raw, mtu as usize, id).ok()? {
+                out.extend_from_slice(&(part.len() as u32).to_be_bytes());
+                out.extend_from_slice(part);
+            }
+        }
+        19 => {
+            let mut stream = input;
+            let mut batch = Vec::new();
+            while !stream.is_empty() {
+                if batch.len() >= 8192 { return None; }
+                let (len, rest) = stream.split_at_checked(4)?;
+                let n = u32::from_be_bytes([len[0], len[1], len[2], len[3]]);
+                if n < 20 || n > 65575 { return None; }
+                let (part, rest) = rest.split_at_checked(n as usize)?;
+                batch.push(part.to_vec());
+                stream = rest;
+            }
+            return reassemble(&batch).ok();
+        }
         _ => return None,
     }
     Some(out)

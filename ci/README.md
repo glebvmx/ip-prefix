@@ -46,9 +46,9 @@ repository. Use a clean export, preserving executable bits and symlinks.
 Only the generated top-level `build/` is excluded. The compiler and AnTT
 in that directory have separate SHA-256 pins. Extra output links or
 untracked source files will change the tree and fail verification.
-The verifier requires all four executable verdicts to match their corresponding
+The verifier requires all five executable verdicts to match their corresponding
 binaries byte for byte, checks the artifact hashes, runs the consumer
-and the full Go suite, then runs the differential fuzzer for 30 seconds.
+and the full Go suite, then runs three differential fuzzers for 30 seconds each.
 The fuzzer limits minimization of each new input to one second.
 A positive control and two intentionally false statements exercise proof
 rejection. See [PROOFS.md](../PROOFS.md) for the precise claims.
@@ -65,9 +65,9 @@ commit once with `ci/package "$COMMIT" "$NEW_DELIVERY_DIR"`. Preserve the
 resulting digest separately. Verify that exact file in a new Bazel module.
 
 ```bash
-ci/consumer "$NEW_DELIVERY_DIR/rattler_ip-0.1.0.tar.gz" "$RELEASE_SHA256" "$NEW_WORKSPACE"
+ci/consumer "$NEW_DELIVERY_DIR/rattler_ip-0.2.0.tar.gz" "$RELEASE_SHA256" "$NEW_WORKSPACE"
 ```
 
 Use absolute paths. This checks the archive's identity, external module
-label, consumer verdict and all five examples. Reuse the same archive for
+label, consumer verdict and all seven examples. Reuse the same archive for
 delivery and any later verification.

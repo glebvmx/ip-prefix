@@ -79,7 +79,7 @@ func batch(op string, table, queries []netip.Prefix, text []string, wire []byte,
 	case "aggregate":
 		out := oracle.Aggregate(table)
 		return uint64(len(out)), out
-	case "lpm":
+	case "lpm", "radix":
 		for _, q := range queries {
 			sum = sum*65599 ^ uint64(oracle.LPM(table, q.Addr())+1)
 		}

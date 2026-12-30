@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Views borrow one complete datagram. Framing and link padding belong to the caller.
+#![dialect(Rattle)]
+#![never_panics]
+
+use rattler_ip::{IpAddr, from_octets};
+use rattler_forward::{checksum, decrement, replace_word};
+
+#[derive(Clone, Copy)]
+pub enum Error {
+    Version, Truncated, Length, OptionLength, ChainLimit, ExtensionOrder,
+    Fragment, Checksum, Expired, NoSpace,
+}
+
+#[derive(Clone, Copy)]
+pub struct Packet<'a> {
+    raw: &'a [u8],
+    header: &'a [u8],
+    payload: &'a [u8],
+    options: &'a [u8],
+    src: IpAddr,
+    dst: IpAddr,
+    next: u8,
+    hops: u8,
+}
+
+impl<'a> Packet<'a> {
+    #[total]
+    pub fn wire(self) -> &'a [u8]
+        ensures { result.now ≡ self.raw.now }
+    { self.raw }
+
+    /// Exact serialization into a caller buffer. A size mismatch changes nothing.
+    #[total]
+    pub fn emit_into(self, out: &mut [u8]) -> bool
+        ensures accepts { result ≡ true ↔ length out.old ≡ length self.raw.now }
+        ensures exact { result ≡ true → out.new ≡ self.raw.now }
+        ensures atomic { result ≡ false → out.new ≡ out.old }
+    {
+        if out.len() != self.raw.len() { return false; }
+        out.copy_from_slice(self.raw);
+        true
+    }
+
+    pub fn header(self) -> &'a [u8] { self.header }
+    pub fn payload(self) -> &'a [u8] { self.payload }
+    pub fn options(self) -> &'a [u8] { self.options }
+    pub fn source(self) -> IpAddr { self.src }
+    pub fn destination(self) -> IpAddr { self.dst }
+    pub fn next_header(self) -> u8 { self.next }
+    pub fn hops(self) -> u8 { self.hops }
+}
+
+#[total]
+fn exact(actual: usize, declared: usize) -> Result<(), Error> {
+    if actual < declared { Err(Error::Truncated) }
+    else if actual > declared { Err(Error::Length) }
+    else { Ok(()) }
+}
+
+// Validate lengths only. No option is executed by the parser.
+#[total]
+fn ipv4_options(mut bytes: &[u8]) -> Result<(), Error> {
+    while let Some((&kind, rest)) = bytes.split_first() {
+        if kind == 0 {
+            for byte in rest {
+                if *byte != 0 { return Err(Error::OptionLength); }
+            }
+            return Ok(());
+        }
+        if kind == 1 {
+            bytes = rest;
+        } else {
+            let Some(&n) = rest.first() else { return Err(Error::OptionLength); };
+            if n < 2 { return Err(Error::OptionLength); }
+            let Some(tail) = bytes.get(n as usize..) else { return Err(Error::OptionLength); };
+            bytes = tail;
+        }
+    }
+    Ok(())
+}
+
+#[total]
+pub fn parse(raw: &[u8]) -> Result<Packet<'_>, Error>
+    ensures lossless { (p : _) → result ≡ Ok p → p.raw.now ≡ raw.now }
+    ensures partition { (p : _) → result ≡ Ok p → length p.header.now + length p.payload.now ≡ length raw.now }
+{
+    let Some(&first) = raw.first() else { return Err(Error::Truncated); };
+    match first >> 4 {
+        4 => {
+            if raw.len() < 20 { return Err(Error::Truncated); }
+            let size = (first as usize % 16) * 4;
+            let total = u16::from_be_bytes([raw[2], raw[3]]) as usize;
+            if size < 20 || total < size { return Err(Error::Length); }
+            exact(raw.len(), total)?;
+            let Some((header, payload)) = raw.split_at_checked(size) else { return Err(Error::Truncated); };
+            let Some(options) = header.get(20..) else { return Err(Error::Length); };
+            ipv4_options(options)?;
+            let Some(src) = from_octets(&raw[12..16]) else { return Err(Error::Length); };
+            let Some(dst) = from_octets(&raw[16..20]) else { return Err(Error::Length); };
+            Ok(Packet { raw, header, payload, options, src, dst, next: raw[9], hops: raw[8] })
+        }
+        6 => {
+            if raw.len() < 40 { return Err(Error::Truncated); }
+            let size = u16::from_be_bytes([raw[4], raw[5]]) as usize;
+            exact(raw.len(), 40 + size)?;
+            let Some(src) = from_octets(&raw[8..24]) else { return Err(Error::Length); };
+            let Some(dst) = from_octets(&raw[24..40]) else { return Err(Error::Length); };
+            Ok(Packet { raw, header: &raw[..40], payload: &raw[40..], options: &[], src, dst, next: raw[6], hops: raw[7] })
+        }
+        _ => Err(Error::Version),
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Extension<'a> {
+    pub kind: u8,
+    pub bytes: &'a [u8],
+    pub rest: &'a [u8],
+    pub next: u8,
+}
+
+/// Unknown upper-layer protocols, ESP and No Next Header are terminal.
+#[total]
+pub fn extension(kind: u8, data: &[u8]) -> Result<Option<Extension<'_>>, Error>
+    ensures progress { (e : _) → result ≡ Ok (Some e) → length e.rest.now < length data.now }
+    ensures bounds { (e : _) → result ≡ Ok (Some e) → length e.bytes.now + length e.rest.now ≡ length data.now }
+    ensures minimum { (e : _) → result ≡ Ok (Some e) → 8 ≤ length e.bytes.now }
+{
+    if !matches!(kind, 0 | 43 | 44 | 51 | 60) { return Ok(None); }
+    if data.len() < 2 { return Err(Error::Truncated); }
+    let n = data[1] as usize;
+    let size = match kind {
+        44 => 8,
+        51 => {
+            if n < 1 || n % 2 != 0 { return Err(Error::Length); }
+            (n + 2) * 4
+        }
+        _ => (n + 1) * 8,
+    };
+    let Some((bytes, rest)) = data.split_at_checked(size) else { return Err(Error::Truncated); };
+    Ok(Some(Extension { kind, bytes, rest, next: data[0] }))
+}
+
+#[total]
+fn validate_tlvs(mut bytes: &[u8]) -> Result<(), Error> {
+    while let Some((&kind, rest)) = bytes.split_first() {
+        if kind == 0 {
+            bytes = rest;
+        } else {
+            let Some((&len, body)) = rest.split_first() else { return Err(Error::OptionLength); };
+            let Some(tail) = body.get(len as usize..) else { return Err(Error::OptionLength); };
+            bytes = tail;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub struct Upper<'a> {
+    pub protocol: u8,
+    pub count: u8,
+    pub data: &'a [u8],
+    pub noninitial: bool,
+}
+
+/// Stop at an unknown protocol, ESP, No Next Header or a noninitial fragment.
+/// This structural walk does not apply option actions or routing policy.
+#[total]
+pub fn walk(packet: Packet<'_>, limit: u8) -> Result<Upper<'_>, Error>
+    ensures bound { (u : _) → result ≡ Ok u → u.count ≤ limit }
+{
+    if !packet.src.is_ipv6() { return Err(Error::Version); }
+    let mut protocol = packet.next;
+    let mut data = packet.payload;
+    let mut count = 0u8;
+    let mut fragmented = false;
+    loop {
+        let Some(e) = extension(protocol, data)? else {
+            return Ok(Upper { protocol, count, data, noninitial: false });
+        };
+        if count >= limit { return Err(Error::ChainLimit); }
+        if protocol == 0 && count != 0 { return Err(Error::ExtensionOrder); }
+        if protocol == 0 || protocol == 60 {
+            let Some(tlvs) = e.bytes.get(2..) else { return Err(Error::Truncated); };
+            validate_tlvs(tlvs)?;
+        }
+        count += 1;
+        protocol = e.next;
+        data = e.rest;
+        if e.kind == 44 {
+            if fragmented { return Err(Error::Fragment); }
+            fragmented = true;
+            if e.bytes.len() != 8 { return Err(Error::Truncated); }
+            let flags = u16::from_be_bytes([e.bytes[2], e.bytes[3]]);
+            if flags & 1 != 0 && (data.is_empty() || data.len() % 8 != 0) { return Err(Error::Fragment); }
+            if flags >> 3 != 0 {
+                return Ok(Upper { protocol, count, data, noninitial: true });
+            }
+        }
+    }
+}
+
+/// Verify the original IPv4 checksum before mutation. All errors are atomic.
+#[total]
+pub fn forward(raw: &mut [u8]) -> Result<(), Error>
+    ensures size { length raw.new ≡ length raw.old }
+    ensures unchanged { (e : _) → result ≡ Err e → raw.new ≡ raw.old }
+{
+    let view = parse(raw)?;
+    let Some(hops) = decrement(view.hops) else { return Err(Error::Expired); };
+    if view.src.is_ipv4() {
+        if checksum(view.header) != 0 { return Err(Error::Checksum); }
+        if raw.len() < 20 { return Err(Error::Truncated); }
+        let check = u16::from_be_bytes([raw[10], raw[11]]);
+        let old = u16::from_be_bytes([raw[8], raw[9]]);
+        let new = u16::from_be_bytes([hops, raw[9]]);
+        let [hi, lo] = replace_word(check, old, new).to_be_bytes();
+        raw[8] = hops;
+        raw[10] = hi;
+        raw[11] = lo;
+    } else {
+        if raw.len() < 40 { return Err(Error::Truncated); }
+        raw[7] = hops;
+    }
+    Ok(())
+}
+
+/// Construct an unfragmented datagram with zero class, flow label and ID.
+/// IPv4 options include padding. IPv6 extensions are part of the payload.
+pub fn build(src: IpAddr, dst: IpAddr, hops: u8, proto: u8, options: &[u8], payload: &[u8])
+    -> Result<Vec<u8>, Error>
+{
+    match (src, dst) {
+        (IpAddr::V4(s), IpAddr::V4(d)) => {
+            if options.len() > 40 || options.len() % 4 != 0 { return Err(Error::OptionLength); }
+            ipv4_options(options)?;
+            let size = 20 + options.len();
+            if payload.len() > 65535 - size { return Err(Error::Length); }
+            let mut out = vec![0u8; 20];
+            out[0] = 0x45 + (options.len() / 4) as u8;
+            out[2..4].copy_from_slice(&((payload.len() + size) as u16).to_be_bytes());
+            out[8] = hops;
+            out[9] = proto;
+            out[12..16].copy_from_slice(&s.octets());
+            out[16..20].copy_from_slice(&d.octets());
+            out.extend_from_slice(options);
+            let check = checksum(&out);
+            out[10..12].copy_from_slice(&check.to_be_bytes());
+            out.extend_from_slice(payload);
+            Ok(out)
+        }
+        (IpAddr::V6(s), IpAddr::V6(d)) => {
+            if !options.is_empty() { return Err(Error::OptionLength); }
+            if payload.len() > 65535 { return Err(Error::Length); }
+            let mut out = vec![0u8; 40];
+            out[0] = 0x60;
+            out[4..6].copy_from_slice(&(payload.len() as u16).to_be_bytes());
+            out[6] = proto;
+            out[7] = hops;
+            out[8..24].copy_from_slice(&s.octets());
+            out[24..40].copy_from_slice(&d.octets());
+            out.extend_from_slice(payload);
+            Ok(out)
+        }
+        _ => Err(Error::Version),
+    }
+}

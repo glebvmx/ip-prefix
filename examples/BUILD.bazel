@@ -6,6 +6,9 @@ rattle_binary(
     name = "consumer",
     deps = [
         "//:rattler_ip",
+        "//packet:rattler_packet",
+        "//datagram:rattler_datagram",
+        "//radix:rattler_radix",
         "@rattle//library/std",
     ],
 )

@@ -15,10 +15,12 @@ check_rattle_tree
 check_tools
 ci/inputs | cmp - ci/stand/inputs.sha256
 ci/bazel --lockfile_mode=error //:rattler_ip //examples:consumer //driver:driver \
+    //forward:rattler_forward //packet:rattler_packet //radix:rattler_radix \
+    //datagram:rattler_datagram //fragments:rattler_fragments //fragments/check:fragment_check \
     //bench_rt:bench_rt @rattle//tools/tracer:tracer 9>&-
 check_tools
 cmp bazel-bin/external/rattle+/rattle "$RATTLE_ROOT/build/rattle"
-for binary in examples/consumer driver/driver bench_rt/bench_rt external/rattle+/tools/tracer/tracer; do
+for binary in examples/consumer driver/driver bench_rt/bench_rt fragments/check/fragment_check external/rattle+/tools/tracer/tracer; do
     test -s "bazel-bin/$binary"
     cmp "bazel-bin/$binary" "bazel-bin/$binary.verdict"
     test ! -s "bazel-bin/$binary.verdict.axioms"
@@ -30,13 +32,18 @@ while read -r path; do
 done <ci/stand/artifacts >.work/actual.sha256
 cmp .work/actual.sha256 ci/stand/proofs.sha256
 bazel-bin/examples/consumer
+bazel-bin/fragments/check/fragment_check
 export RATTLER_IP_DRIVER="$PWD/bazel-bin/driver/driver" RATTLER_IP_REQUIRE_DRIVER=1
 export GOWORK=off GOTOOLCHAIN=local GOPROXY=off
 go vet ./...
 go test -count=1 -v ./... >.work/tests.log || { cat .work/tests.log; exit 1; }
 if grep -F -- '--- SKIP:' .work/tests.log; then exit 1; fi
 grep -E 'PASS: TestDriver|^ok' .work/tests.log
-go test ./oracle -run='^$' -fuzz='^FuzzDriver$' -fuzztime=30s -fuzzminimizetime=1s -parallel=1 | tee .work/fuzz.log
+for target in FuzzDriver FuzzPacket FuzzFragment; do
+    echo "Checking $target"
+    go test ./oracle -run='^$' -fuzz="^$target$" -fuzztime=30s -fuzzminimizetime=1s -parallel=1 | tee ".work/$target.log"
+    grep -q 'execs: [1-9]' ".work/$target.log"
+done
 ci/negative 9>&-
 check_rattle_tree
 ci/inputs | cmp - ci/stand/inputs.sha256

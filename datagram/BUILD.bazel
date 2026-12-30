@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "rattler_datagram",
+    deps = [
+        "//packet:rattler_packet",
+        "//forward:rattler_forward",
+        "//fragments:rattler_fragments",
+        "//:rattler_ip",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)
