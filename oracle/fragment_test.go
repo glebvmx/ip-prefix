@@ -270,3 +270,45 @@ func TestDriverFirstFragment(t *testing.T) {
 	atomic := encodePacket(v6src, v6dst, 64, 44, nil, []byte{253, 0, 0, 0, 0, 0, 0, 17, 0xaa})
 	d.check(t, opReassemble, fragmentFrames(atomic), 1, nil)
 }
+
+func TestDriverFragmentECN(t *testing.T) {
+	d := startDriver(t)
+	for _, tc := range []fragmentCase{
+		{proto: 17, mtu: 68, id: 7, size: 99},
+		{v6: true, proto: 17, mtu: 96, id: 7, size: 99},
+	} {
+		_, out, parts := tc.reference()
+		mark := func(raw []byte, code byte) []byte {
+			p := bytes.Clone(raw)
+			if tc.v6 {
+				// Preserve both DSCP and flow label bits around ECN.
+				p[0], p[1], p[2] = 0x6a, 0xc5|code<<4, 0x9e
+			} else {
+				p[1] = 0xb4 | code
+				refreshIPv4Checksum(p)
+			}
+			return p
+		}
+		for mask := 0; mask < 64; mask++ {
+			var marked [3][]byte
+			seen := [4]bool{}
+			for i, p := range parts {
+				code := byte(mask>>(i*2)) & 3
+				seen[code] = true
+				marked[i] = mark(p, code)
+			}
+			code := byte(mask) & 3
+			if seen[3] {
+				code = 3
+			}
+			status, expected := byte(0), mark(out, code)
+			if seen[0] && (seen[1] || seen[2] || seen[3]) {
+				status, expected = 1, nil
+			}
+			for _, order := range [][3]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
+				in := fragmentFrames(marked[order[0]], marked[order[1]], marked[order[2]])
+				d.check(t, opReassemble, in, status, expected)
+			}
+		}
+	}
+}

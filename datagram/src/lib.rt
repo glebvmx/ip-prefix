@@ -201,12 +201,23 @@ pub fn reassemble(batch: &[Vec<u8>]) -> Result<Vec<u8>, Error> {
     let key = part(initial)?.key;
     let Some(mut slot) = Reassembly::new(key, if v4 { 65515 } else { 65535 }, 1) else { return Err(Error::Length); };
     let mut header = Vec::new();
+    // RFC 3168 section 5.3. ECN occupies the low two bits of the
+    // IPv4 DS field or bits 5 and 4 of the second IPv6 byte.
+    let mask = if v4 { 0x03u8 } else { 0x30u8 };
+    let mut congested = false;
+    let mut not_ect = false;
+    let mut capable = false;
     for datagram in batch {
         let f = part(parse(datagram)?)?;
         match slot.insert(f.key, f.offset, f.more, f.bytes, 0) {
             Status::Pending | Status::Complete => (),
             _ => return Err(Error::Fragment),
         }
+        if datagram.len() < 2 { return Err(Error::Truncated); }
+        let code = datagram[1] & mask;
+        if code == 0 { not_ect = true; } else { capable = true; }
+        if not_ect && capable { return Err(Error::Fragment); }
+        if code == mask { congested = true; }
         if f.offset == 0 {
             header.extend_from_slice(f.base);
             if v4 {
@@ -220,5 +231,7 @@ pub fn reassemble(batch: &[Vec<u8>]) -> Result<Vec<u8>, Error> {
         }
     }
     let Some(body) = slot.payload() else { return Err(Error::Fragment); };
+    if header.len() < 2 { return Err(Error::Truncated); }
+    if congested { header[1] |= mask; }
     finish(header, body, v4)
 }

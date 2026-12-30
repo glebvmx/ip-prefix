@@ -91,7 +91,13 @@ fn pipeline(v6: bool) -> Option<bool> {
     } else {
         ("192.0.2.1", "198.51.100.17", "198.51.100.0/24", "0.0.0.0/0")
     };
-    let table = [parse_prefix(fallback)?, parse_prefix(network)?, parse_prefix(network)?];
+    // Fill the root bucket so the winning route is in a child, then
+    // repeat that route to check original-index priority after a split.
+    let table = [
+        parse_prefix(fallback)?, parse_prefix("192.0.2.0/24")?,
+        parse_prefix("2001:db8:2::/48")?, parse_prefix("203.0.113.0/24")?,
+        parse_prefix(network)?, parse_prefix(network)?,
+    ];
     let routes = Radix::new(&table);
     let source = parse_addr(source)?;
     let destination = parse_addr(destination)?;
@@ -105,7 +111,7 @@ fn pipeline(v6: bool) -> Option<bool> {
     for part in &mut parts {
         let view = parse(part).ok()?;
         let (index, _) = routes.lookup(view.destination())?;
-        if index != 1 || view.hops() != 2 { return Some(false); }
+        if index != 4 || view.hops() != 2 { return Some(false); }
         forward(part).ok()?;
     }
     parts.reverse();

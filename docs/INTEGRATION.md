@@ -186,4 +186,7 @@ its own Packet Too Big policy. For streaming receivers, cap both the
 number of slots and the sum of their capacities, key by routing domain
 as well as the library key, and expire incomplete IPv6 datagrams within
 60 seconds of the first arrival. Keep atomic IPv6 fragments out of the
-slot table. See the [scope matrix](RFC.md) before enabling a new protocol.
+slot table. A streaming caller must track ECN on every accepted fragment
+alongside the slot. Follow the [batch reassembler](../datagram/src/lib.rt)
+to reject inconsistent Not-ECT inputs and preserve CE before calculating
+the final IPv4 checksum. See the [scope matrix](RFC.md) before enabling a new protocol.

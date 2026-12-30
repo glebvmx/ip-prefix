@@ -33,6 +33,7 @@ broadcast operation in this API.
 | [RFC 4302 §2](https://www.rfc-editor.org/rfc/rfc4302.html#section-2) | IPv6 AH extent and alignment | Opaque contents. No IPsec processing. |
 | [RFC 8200 §4.5](https://www.rfc-editor.org/rfc/rfc8200.html#section-4.5), [RFC 6946](https://www.rfc-editor.org/rfc/rfc6946.html) | IPv6 source fragmentation, eight-byte offsets, overlap discard, isolation of atomic fragments | Fragmented packets with inconsistent Next Header values are rejected as different keys. Atomic packets bypass the slot. Callers supply expiry and enforce link MTU. |
 | [RFC 7112 §4](https://www.rfc-editor.org/rfc/rfc7112.html#section-4) | The first IPv6 fragment includes the supported extension chain and TCP, UDP or ICMPv6 header | The caller validates the upper-layer boundary for opaque protocols. |
+| [RFC 3168 §5.3](https://www.rfc-editor.org/rfc/rfc3168.html#section-5.3) | Batch reassembly retains CE from any fragment and rejects a mixture of Not-ECT and ECN-capable fragments | Without CE, mixed ECT(0) and ECT(1) retain the codepoint at offset zero. The payload-only slot leaves header processing to its caller. |
 
 The packet modules provide building blocks. These rows do not certify a
 complete forwarding implementation or a deployed router.
