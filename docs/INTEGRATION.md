@@ -12,14 +12,14 @@ Set `RATTLE_ROOT` to its `rattle` module directory containing `MODULE.bazel`
 and `build/rattle`. The module name is `rattle` and the IP library module
 name is `rattler_ip`.
 
-Obtain the `rattler_ip-0.3.0.tar.gz` release asset and set
+Obtain the `rattler_ip-0.4.0.tar.gz` release asset and set
 `RELEASE_SHA256` to its trusted 64-digit hexadecimal SHA-256. In the
 directory containing the archive, verify the bytes and print a Bazel
 integrity string.
 
 ```bash
 set -euo pipefail
-archive=rattler_ip-0.3.0.tar.gz
+archive=rattler_ip-0.4.0.tar.gz
 printf '%s  %s\n' "${RELEASE_SHA256:?}" "$archive" | sha256sum --strict -c -
 printf 'sha256-%s\n' "$(openssl dgst -sha256 -binary "$archive" | openssl base64 -A)"
 ```
@@ -30,11 +30,11 @@ the entire integrity value with the string printed above.
 
 ```starlark
 bazel_dep(name = "rattle")
-bazel_dep(name = "rattler_ip", version = "0.3.0")
+bazel_dep(name = "rattler_ip", version = "0.4.0")
 archive_override(
     module_name = "rattler_ip",
-    urls = ["file:///absolute/path/rattler_ip-0.3.0.tar.gz"],
-    strip_prefix = "rattler_ip-0.3.0",
+    urls = ["file:///absolute/path/rattler_ip-0.4.0.tar.gz"],
+    strip_prefix = "rattler_ip-0.4.0",
     integrity = "sha256-REPLACE_WITH_BASE64_DIGEST",
 )
 ```
@@ -191,7 +191,21 @@ alongside the slot. Follow the [batch reassembler](../datagram/src/lib.rt)
 to reject inconsistent Not-ECT inputs and preserve CE before calculating
 the final IPv4 checksum. See the [scope matrix](RFC.md) before enabling a new protocol.
 
-## Upgrading to 0.3
+## Upgrading to 0.4
+
+The packet and batch call signatures stay the same. A streaming caller
+can use `FlowKey::is_ipv4()` to select a family-specific budget. Account
+for options and extension headers before allocating the slot. The
+caller still owns the ID allocator and routing domain separation.
+
+When comparing a reconstructed IPv4 packet with the sender input,
+account for the supplied ID and recomputed checksum. A forwarding test
+can check the full [hop mutation](../packet/README.md). The [delivery
+guarantee](../datagram/README.md#when-delivery-is-guaranteed) assumes
+an unchanged set of fragments. The combined forwarding example above
+is an end-to-end test with a hop between fragmentation and assembly.
+
+## Upgrading from 0.2
 
 The packet and batch signatures are unchanged. Consumers can now use
 `Reassembly::ready()` to check a slot in constant time. Keep the deadline

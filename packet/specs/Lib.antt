@@ -1,14 +1,16 @@
 -- SPDX-License-Identifier: Apache-2.0
 pub mod Options
 pub from Options use options
-pub from native.List use get_elem?
-from Prim.Native.Nat use ℕ, ◌+◌, ◌/◌, ◌*◌, ◌%◌, ◌≤◌, ◌-◌
-from Rattle.core.specs.Numbers.Bits use big_endian
+pub from native.List use get_elem?, get_or, take, drop
+from Prim.Native.Nat use ℕ, ◌+◌, ◌/◌, ◌*◌, ◌%◌, ◌≤◌, ◌-◌, ◌<◌, bit_and
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
 from Rattle.std.specs.System.Net use of_octets
+pub from Rattle.std.specs.System.NetRanges use is_v4
 from Rattle.rattler_ip.specs.Network use Addr
-from Rattle.rattler_forward.specs use raw, checked
-from native.List use drop, length, take
-from std.Bool use true
+from Rattle.rattler_forward.specs use raw, checked, swap, word
+from native.List use length, take_left, drop_left, get_elem?-eq-get_or, set
+from native.Bool use eqb
+from std.Bool use Bool, true, false, cond
 from std.Option use some
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Path use ◌≡◌
@@ -91,6 +93,33 @@ Frame6 bs first =
     × (get_elem? bs 0 ≡ some first) × (first / 16 ≡ 6)
     × field16 bs 4 (length bs - 40)
 
+-- Recover the header, payload and fields of any successfully parsed
+-- datagram, including ones that were not produced by build.
+pub view4 : (xs : Octets) (n : ℕ) (h body opts : Octets) (src dst : Addr) (ttl proto : ℕ)
+    → Frame4 xs n → View xs h opts src dst ttl proto → xs ≡ h ++ body
+    → (h ≡ take n xs) × (body ≡ drop n xs)
+    × (is_v4 src ≡ true) × (is_v4 dst ≡ true)
+    × (src ≡ inl (of_octets (drop 12 (take 16 xs))))
+    × (dst ≡ inl (of_octets (drop 16 (take 20 xs))))
+    × (proto ≡ get_or xs 9 0) × (ttl ≡ get_or xs 8 0)
+view4 xs n h body opts src dst ttl proto frame view split =
+    elim view [
+       inl v4 ↦ grind_qf (take_left h body, drop_left h body,
+            get_elem?-eq-get_or xs 0 {n = 9} grind_qf, get_elem?-eq-get_or xs 0 {n = 8} grind_qf)
+     | inr v6 ↦ absurd (grind_qf (v6.4 (64 + n / 4) grind_qf))
+    ]
+
+pub view6 : (xs : Octets) (first : ℕ) (h body opts : Octets) (src dst : Addr) (ttl proto : ℕ)
+    → Frame6 xs first → View xs h opts src dst ttl proto → xs ≡ h ++ body
+    → (h ≡ take 40 xs) × (body ≡ drop 40 xs)
+    × (is_v4 src ≡ false) × (is_v4 dst ≡ false)
+    × (src ≡ inr (of_octets (drop 8 (take 24 xs))))
+    × (dst ≡ inr (of_octets (drop 24 (take 40 xs))))
+    × (proto ≡ get_or xs 6 0) × (ttl ≡ get_or xs 7 0)
+view6 xs first h body opts src dst ttl proto frame view split =
+    grind_qf (take_left h body, drop_left h body,
+              get_elem?-eq-get_or xs 0 {n = 6} grind_qf, get_elem?-eq-get_or xs 0 {n = 7} grind_qf)
+
 -- The second byte of a Fragment header is reserved. Other extensions
 -- express their extent in units of eight bytes or (for AH) four bytes.
 abbrev pub Extent : ℕ → Octets → ℕ → Type 0
@@ -100,3 +129,65 @@ Extent kind xs size =
          × ((n : ℕ) → get_elem? xs 1 ≡ some n → size ≡ (n + 1) * 8))
     ⊎ ((kind ≡ 51) × ((n : ℕ) → get_elem? xs 1 ≡ some n →
          (1 ≤ n) × (n % 2 ≡ 0) × (size ≡ (n + 2) * 4)))
+
+-- Stop at upper-layer and opaque protocols. Walkable is sufficient:
+-- an IPv6 packet with either no extension or exactly one Fragment header.
+abbrev pub Terminal : ℕ → Type 0
+Terminal kind = (kind ≡ 0 → ⊥) × (kind ≡ 43 → ⊥) × (kind ≡ 44 → ⊥)
+              × (kind ≡ 51 → ⊥) × (kind ≡ 60 → ⊥)
+
+abbrev pub flags : Octets → ℕ
+flags xs = of_big_endian [ get_or xs 2 0, get_or xs 3 0 ]
+
+abbrev pub Walkable : Addr → ℕ → Octets → ℕ → Type 0
+Walkable src kind xs limit = (is_v4 src ≡ false) ×
+    (Terminal kind ⊎ ((kind ≡ 44) × (1 ≤ limit) × (8 ≤ length xs)
+      × Terminal (get_or xs 0 0)
+      × ((bit_and (flags xs) 1 ≡ 0) ⊎ ((8 < length xs) × (length xs % 8 ≡ 0)))))
+
+abbrev pub Walking : Addr → ℕ → Octets → ℕ → ℕ → Octets → ℕ → Bool → Type 0
+Walking src first payload limit protocol xs count fragmented =
+    (count ≤ limit) × (Walkable src first payload limit →
+      (((count ≡ 0) × (protocol ≡ first) × (xs ≡ payload) × (fragmented ≡ false))
+       ⊎ ((count ≡ 1) × (first ≡ 44) × (protocol ≡ get_or payload 0 0) × (xs ≡ drop 8 payload))))
+
+-- Forwarding is specified entirely on the bytes at entry.
+abbrev pub ipv4 : Octets → Bool
+ipv4 xs = eqb (get_or xs 0 0 / 16) 4
+
+abbrev pub ihl : Octets → ℕ
+ihl xs = (get_or xs 0 0 % 16) * 4
+
+abbrev pub Framed : Octets → Type 0
+Framed xs = Frame4 xs (ihl xs) ⊎ Frame6 xs (get_or xs 0 0)
+
+abbrev pub counter : Octets → ℕ
+counter xs = cond (ipv4 xs) (get_or xs 8 0) (get_or xs 7 0)
+
+abbrev pub verify4 : Octets → ℕ
+verify4 xs = checked (raw true (take (ihl xs) xs))
+
+abbrev pub Eligible : Octets → Type 0
+Eligible xs = Framed xs × (1 < counter xs) × ((ipv4 xs ≡ true) → verify4 xs ≡ 0)
+
+abbrev pub BadChecksum : Octets → Type 0
+BadChecksum xs = Framed xs × (1 < counter xs) × (ipv4 xs ≡ true) × (verify4 xs ≡ 0 → ⊥)
+
+abbrev pub updated_check : Octets → ℕ
+updated_check xs =
+    let ttl = get_or xs 8 0 in
+    let proto = get_or xs 9 0 in
+    let prior = word (get_or xs 10 0) (get_or xs 11 0) in
+    swap prior (word ttl proto) (word (ttl - 1) proto)
+
+abbrev pub write4 : Octets → ℕ → Octets
+write4 xs check =
+    set (set (set xs 8 (get_or xs 8 0 - 1)) 10 (check / 256 % 256)) 11 (check % 256)
+
+abbrev pub changed : Octets → Octets
+changed xs = cond (ipv4 xs) (write4 xs (updated_check xs)) (set xs 7 (get_or xs 7 0 - 1))
+
+abbrev pub Recomputed : Octets → Octets → Type 0
+Recomputed xs ys =
+    let blank = take (ihl xs) (write4 xs 0) in
+    (ys ≡ write4 xs (checked (raw true blank))) × (verify4 ys ≡ 0)

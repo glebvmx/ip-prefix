@@ -27,8 +27,8 @@ merging two buckets often doubles the destination's capacity. In the Go
 experiment, cumulative allocations increased from about 65.4 MB to
 75.0 MB during construction. The timings overlap across repetitions.
 These results favor retaining the proven implementation until a design
-demonstrates a larger saving or a lookup improvement. This experiment
-does not measure packed lookup latency.
+demonstrates a larger saving or a lookup improvement. The
+[follow-up study](../latency/README.md) measures packed lookup latency.
 
 ## What is measured
 
@@ -84,7 +84,9 @@ that every internal pointer corresponds to the simulated tree.
 
 Use the [pinned stand environment](../../ci/README.md) and run from the
 repository root. Choose an available logical CPU and an executable
-temporary filesystem. The recorded run used CPU 10.
+temporary filesystem. The recorded run used CPU 10. The overlay selects
+the 0.3 recorder's original source list by omitting the subsequent lookup
+experiment from this one build. Leave it off regular tests.
 
 ```bash
 set -euo pipefail
@@ -94,7 +96,9 @@ for program in bench_rt/construction/construction external/rattle+/tools/tracer/
     grep -F "  bazel-bin/$program.verdict" ci/stand/proofs.sha256 | sha256sum --strict -c -
 done
 work=$(mktemp -d)
-go test -c -trimpath -buildvcs=false -o "$work/worker" ./benchmarks
+go test -c -trimpath -buildvcs=false -overlay=benchmarks/latency/omit-latency.json \
+    -o "$work/worker" ./benchmarks
+grep -Fx "worker_sha256=$(sha256sum "$work/worker" | cut -d' ' -f1)" benchmarks/construction/environment.txt
 GOMAXPROCS=1 nice -n 5 taskset -c 10 "$work/worker" record "$work/results"
 (cd "$work/results" && sha256sum environment.txt samples.csv shapes.csv summary.csv > SHA256SUMS)
 ```

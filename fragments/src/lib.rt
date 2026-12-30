@@ -71,12 +71,19 @@ fn same_addr(a: IpAddr, b: IpAddr) -> bool
 
 impl FlowKey {
     pub fn new(src: IpAddr, dst: IpAddr, id: u32, protocol: u8) -> Option<FlowKey>
+        ensures success { specs.ValidKey src dst id → result ≢ None }
         ensures key {
             (k : specs.Key) → result ≡ Some k →
             k ≡ record { src = src; dst = dst; id = id; protocol = protocol } }
     {
         if src.is_ipv4() != dst.is_ipv4() || (src.is_ipv4() && id > 65535) { return None; }
         Some(FlowKey { src, dst, id, protocol })
+    }
+
+    pub fn is_ipv4(self) -> bool
+        ensures { result ≡ specs.is_v4 self.src }
+    {
+        self.src.is_ipv4()
     }
 
     fn matches(self, other: FlowKey) -> bool
@@ -163,7 +170,8 @@ fn mark(used: &mut [bool], offset: usize, n: usize)
 }
 
 fn overlap(marks: &[bool]) -> bool
-    ensures { result ≡ false → specs.Vacant marks.now }
+    ensures clear { result ≡ false → specs.Vacant marks.now }
+    ensures vacant { specs.Vacant marks.now → result ≡ false }
 {
     marks.contains(&true)
 }
@@ -187,6 +195,8 @@ impl Reassembly {
     /// The capacity is a payload budget. Subtract any IPv4 options or
     /// pre-fragment IPv6 extension headers before choosing this bound.
     pub fn new(key: FlowKey, capacity: usize, deadline: u64) -> Option<Reassembly>
+        ensures success { specs.Capacity key capacity → result ≢ None }
+        ensures start { (s : specs.Slot) → result ≡ Some s → specs.Initial s }
         ensures bound { (s : specs.Slot) → result ≡ Some s → length s.buffer ≡ capacity }
         ensures owner { (s : specs.Slot) → result ≡ Some s → s.key ≡ key }
         ensures empty { (s : specs.Slot) → result ≡ Some s → s.count ≡ 0 }
@@ -196,7 +206,7 @@ impl Reassembly {
         ensures initial { (s : specs.Slot) → result ≡ Some s → s.used ≡ specs.zeros capacity }
         ensures limit { result ≢ None → 0 < capacity × capacity ≤ 65535 }
     {
-        let limit = if key.src.is_ipv4() { 65515 } else { 65535 };
+        let limit = if key.is_ipv4() { 65515 } else { 65535 };
         if capacity == 0 || capacity > limit { return None; }
         Some(Reassembly {
             key, deadline, buffer: vec![0u8; capacity], used: vec![false; capacity],
@@ -264,6 +274,13 @@ impl Reassembly {
     /// A wrong key cannot mutate this slot. Invalid or overlapping fragments
     /// for the same key discard the incomplete datagram and release storage.
     pub fn insert(&mut self, key: FlowKey, offset: usize, more: bool, payload: &[u8], now: u64) -> Status
+        ensures accept {
+            key ≡ self.old.key → now < self.old.deadline →
+            specs.Eligible self.old (specs.piece offset (length payload.now) more) → result ≤ 1
+        }
+        ensures applied {
+            result ≤ 1 → specs.Applied self.old (specs.piece offset (length payload.now) more) self.new
+        }
         ensures owner { self.new.key ≡ self.old.key }
         ensures fixed { self.new.deadline ≡ self.old.deadline }
         ensures foreign { key ≢ self.old.key → result ≡ 2 }

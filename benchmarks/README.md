@@ -110,3 +110,10 @@ come from a shared host. They should not be used as latency guarantees.
 reuse all 16 indexed fixtures. They isolate the cost of `Radix::new`
 from query execution. The separate experiment leaves the 0.2 lookup
 measurements, runner and input hashes unchanged.
+
+## Looking up addresses after packing
+
+[Paired lookup measurements](latency/README.md) compare the original and
+packed Go models on prebuilt indexes. The experiment keeps the same 16
+lookup fixtures and adds a separate wider query stream for each one.
+It leaves the production index and the prior measurements unchanged.

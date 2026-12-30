@@ -1,0 +1,156 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from native.List use
+    length, take, drop, get_or, get_or-take, get_or-drop, length-take_of_le, length-drop, length-replicate
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌, Permᴰ
+use std.List.Permᴰ
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use sym, refl, subst, ◌≡◌, ◌∙◌
+from Rattle.rattler_fragments.specs.Store use Vacant, mark, mark_at, coverage, zeros
+from Rattle.rattler_fragments.specs.Count use
+    population, increment, population_bound, Below, below_after, empty_below, empty, none_occupied
+from Rattle.rattler_fragments.specs.Model use
+    Piece, Slot, Partition, Valid, ValidAll, multiplicity, hits, Accept, Initial, Applied, Eligible
+
+-- Interchanging any two adjacent intervals preserves the multiplicity of
+-- every byte. The other constructors extend this to arbitrary permutations.
+pub permute_count : {ps qs : List Piece} → Permᴰ ps qs → (i : ℕ)
+    → multiplicity i ps ≡ multiplicity i qs
+permute_count Permᴰ.nil i = refl
+permute_count (Permᴰ.cons eq rest) i = grind only (eq, permute_count rest i)
+permute_count (Permᴰ.swap a b) i = grind only (a, b)
+permute_count (Permᴰ.trans first second) i = permute_count first i ∙ permute_count second i
+
+pub permute_valid : {ps qs : List Piece} (total : ℕ) → Permᴰ ps qs
+    → ValidAll total ps → ValidAll total qs
+permute_valid total Permᴰ.nil v = v
+permute_valid total (Permᴰ.cons e rest) v =
+    (subst (Valid total) e v.0, permute_valid total rest v.1)
+permute_valid total (Permᴰ.swap a b) v =
+    (subst (Valid total) b v.1.0, (subst (Valid total) a v.0, v.1.1))
+permute_valid total (Permᴰ.trans first second) v =
+    permute_valid total second (permute_valid total first v)
+
+pub permute : {ps qs : List Piece} (total : ℕ) → Permᴰ ps qs
+    → Partition total ps → Partition total qs
+permute total order part =
+    (permute_valid total order part.0, λ i lt. sym (permute_count order i) ∙ part.1 i lt)
+
+abbrev marked : List Bool → ℕ → ℕ
+marked flags i = cond (get_or flags i false) 1 0
+
+-- The unconsumed suffix owns each as-yet unmarked position exactly once.
+abbrev Remaining : List Bool → ℕ → List Piece → Type 0
+Remaining flags total ps = (i : ℕ) → i < total → marked flags i + multiplicity i ps ≡ 1
+
+vacancy : (flags : List Bool) (total : ℕ) (p : Piece) (ps : List Piece)
+    → total ≤ length flags → Valid total p → Remaining flags total (p ∷ ps)
+    → Vacant (take p.len (drop p.offset flags))
+vacancy flags total p ps fits valid rest j small =
+    let len = length-take_of_le p.len (drop p.offset flags)
+        (omega only (fits, valid.2, length-drop p.offset flags)) in
+    let used = rest (p.offset + j) (omega only (valid.2, small, len)) in
+    get_or-take p.len (drop p.offset flags) j false (omega only (len, small))
+      ∙ get_or-drop p.offset flags j false ∙ (grind only (used, len, small))
+
+transfer : (flags : List Bool) (total : ℕ) (p : Piece) (ps : List Piece)
+    → total ≤ length flags → Valid total p → Remaining flags total (p ∷ ps)
+    → Remaining (mark flags p.offset p.len) total ps
+transfer flags total p ps fits valid rest i lt =
+    let update = mark_at flags p.offset p.len i (omega only (valid.2, fits)) in
+    grind only (update, rest i lt)
+
+-- There is just one possible final piece. Its arrival is recorded by the
+-- mark on the last byte, regardless of how early that piece was received.
+abbrev Ends : Slot → ℕ → Type 0
+Ends s total = ((s.end ≡ 0) × (marked s.used (total - 1) ≡ 0))
+             ⊎ ((s.end ≡ total) × (marked s.used (total - 1) ≡ 1))
+
+record Progress (s : Slot) (total : ℕ) (ps : List Piece) : Type 0 where
+    pub active : s.closed ≡ false
+    pub fits : total ≤ length s.buffer
+    pub room : total ≤ length s.used
+    pub bound : s.high ≤ total
+    pub counted : s.count ≡ population s.used
+    pub below : Below s.used total
+    pub ends : Ends s total
+    pub rest : Remaining s.used total ps
+
+below : (s : Slot) (total : ℕ) (p : Piece) (ps : List Piece)
+    → Valid total p → Progress s total (p ∷ ps) → Below (mark s.used p.offset p.len) total
+below s total p ps ok inv =
+    below_after s.used (mark s.used p.offset p.len) p.offset p.len total total
+      inv.below omega ok.2 (coverage s.used p.offset p.len (omega only (ok.2, inv.room)))
+
+eligible : (s : Slot) (total : ℕ) (p : Piece) (ps : List Piece)
+    → Valid total p → Progress s total (p ∷ ps) → Eligible s p
+eligible s total p ps ok inv =
+    let free = vacancy s.used total p ps inv.room ok inv.rest in
+    let count = increment s.used p.offset p.len free in
+    let limited = population_bound (mark s.used p.offset p.len) total (below s total p ps ok inv) in
+    let sum : s.count + p.len ≤ total = omega only (count, limited, inv.counted) in
+    let last = inv.rest (total - 1) (omega only (ok.0, ok.2)) in
+    (inv.active, omega only (sum, ok.0, inv.ends), ok.0, ok.1, omega only (ok.2, inv.fits),
+      omega only (sum, inv.fits),
+      λ more. (ok.3 more, omega only (ok.4 more, inv.fits), omega only (ok.2, inv.ends)),
+      λ final. (grind only (last, ok.0, ok.5 final, inv.ends), omega only (inv.bound, ok.5 final)),
+      free)
+
+ends : (s t : Slot) (total : ℕ) (p : Piece) → total ≤ length s.used
+    → Valid total p → Ends s total → Applied s p t → Ends t total
+ends s t total p room ok prior step =
+    let updated = mark_at s.used p.offset p.len (total - 1) (omega only (ok.2, room)) in
+    elim (decide p.more) [
+      inl more ↦ grind only (ok.4 more, prior, updated, step.7 more, step.8)
+    | inr final ↦ inr (step.6 final ∙ ok.5 final, grind only (ok.0, ok.5 final, updated, step.8))
+    ]
+  where
+    decide : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+    decide true = inl refl
+    decide false = inr refl
+
+advance : (s t : Slot) (total : ℕ) (p : Piece) (ps : List Piece)
+    → Valid total p → Progress s total (p ∷ ps) → Applied s p t → Progress t total ps
+advance s t total p ps ok inv step = record {
+    active = step.2;
+    fits = omega only (step.3, inv.fits);
+    room = omega only (step.4, step.3, inv.fits);
+    bound = omega only (step.5, ok.2, inv.bound);
+    counted = step.9;
+    below = rw step.8 (below s total p ps ok inv);
+    ends = ends s t total p inv.room ok inv.ends step;
+    rest = rw step.8 (transfer s.used total p ps inv.room ok inv.rest)
+}
+
+deliver : (s : Slot) (total : ℕ) (ps : List Piece) → 0 < total → ValidAll total ps
+    → Progress s total ps → Accept s total ps
+deliver s total [] positive valid inv =
+    let last = inv.rest (total - 1) (omega only positive) in
+    let final : s.end ≡ total = omega only (last, inv.ends) in
+    ((inv.active, omega only (positive, final), λ i lt.
+         grind only (inv.rest i (omega only (lt, final)))), final)
+deliver s total (p ∷ ps) positive valid inv =
+    (eligible s total p ps valid.0 inv, λ t step.
+      deliver t total ps positive valid.1 (advance s t total p ps valid.0 inv step))
+
+pub accepted : (s : Slot) (total : ℕ) (ps : List Piece)
+    → Initial s → 0 < total → total ≤ length s.buffer → Partition total ps → Accept s total ps
+accepted s total ps init positive fits part =
+    let n = length s.buffer in
+    deliver s total ps positive part.0 record {
+      active = init.0;
+      fits = fits;
+      room = grind only (fits, init.3, length-replicate n false);
+      bound = omega only init.1;
+      counted = grind only (init.4, init.3, empty n);
+      below = rw init.3 (λ i occupied. omega only (empty_below n i occupied));
+      ends = inl (init.2, grind only (init.3, none_occupied n (total - 1)));
+      rest = λ i lt. grind only (part.1 i lt, init.3, none_occupied n i)
+    }
+
+pub any_order : (s : Slot) (total : ℕ) (ps qs : List Piece)
+    → Initial s → 0 < total → total ≤ length s.buffer
+    → Partition total ps → Permᴰ ps qs → Accept s total qs
+any_order s total ps qs init positive fits part order =
+    accepted s total qs init positive fits (permute total order part)

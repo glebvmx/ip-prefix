@@ -9,10 +9,24 @@ use rattler_packet::{Packet, Upper, Error, parse, walk, extension};
 use rattler_forward::checksum;
 use rattler_fragments::{Reassembly, FlowKey, Status, next_piece};
 
-fn copy_options(mut options: &[u8]) -> Result<Vec<u8>, Error> {
+fn pad(mut out: Vec<u8>) -> Vec<u8>
+    ensures { result ≡ specs.pad out }
+{
+    match out.len() % 4 {
+        1 => out.extend_from_bytes(&[0, 0, 0]),
+        2 => out.extend_from_bytes(&[0, 0]),
+        3 => out.push(0),
+        _ => (),
+    }
+    out
+}
+
+fn copy_options(mut options: &[u8]) -> Result<Vec<u8>, Error>
+    ensures selection { (out : _) → result ≡ Ok out → specs.Copied options.now out }
+{
     let mut out = Vec::new();
     while let Some((&t, after)) = options.split_first() {
-        if t == 0 { break; }
+        if t == 0 { return Ok(pad(out)); }
         if t == 1 { options = after; continue; }
         let Some(&n) = after.first() else { return Err(Error::OptionLength); };
         if n < 2 { return Err(Error::OptionLength); }
@@ -20,13 +34,7 @@ fn copy_options(mut options: &[u8]) -> Result<Vec<u8>, Error> {
         if t & 128 != 0 { out.extend_from_bytes(option); }
         options = tail;
     }
-    match out.len() % 4 {
-        1 => out.extend_from_bytes(&[0, 0, 0]),
-        2 => out.extend_from_bytes(&[0, 0]),
-        3 => out.push(0),
-        _ => (),
-    }
-    Ok(out)
+    Ok(pad(out))
 }
 
 fn put16(h: &mut [u8], i: usize, word: u16)
@@ -40,6 +48,7 @@ fn put16(h: &mut [u8], i: usize, word: u16)
 
 // Write lengths only after checking the complete size. The checksum covers options.
 fn finish(mut header: Vec<u8>, body: &[u8], v4: bool) -> Result<Vec<u8>, Error>
+    ensures accepts { specs.Fits v4 (length header) (length body.now) → result ≡ Ok (specs.wire header body.now v4) }
     ensures bytes { (out : _) → result ≡ Ok out → out ≡ specs.wire header body.now v4 }
     ensures size { (out : _) → result ≡ Ok out → length out ≡ length header + length body.now }
 {
@@ -64,7 +73,9 @@ fn finish(mut header: Vec<u8>, body: &[u8], v4: bool) -> Result<Vec<u8>, Error>
 
 // Check common upper-layer header lengths on both send and receive. For
 // opaque protocols the caller must validate the upper-layer boundary.
-fn upper_size(upper: Upper<'_>) -> Result<usize, Error> {
+fn upper_size(upper: Upper<'_>) -> Result<usize, Error>
+    ensures opaque { (e : _) → result ≡ Err e → ¬ specs.Opaque upper.protocol }
+{
     let n = match upper.protocol {
         6 => {
             if upper.data.len() < 20 { return Err(Error::Truncated); }
@@ -227,6 +238,10 @@ fn word(xs: &[u8], i: usize) -> u16
 /// Extract a real fragment for the streaming slot API. Never merge an atomic
 /// IPv6 fragment with the state of another datagram bearing the same ID.
 pub fn part(p: Packet<'_>) -> Result<Part<'_>, Error>
+    ensures accepts {
+        (v4 : Bool) → specs.Input v4 p.raw.now p.header.now p.payload.now p.src p.dst p.next →
+        result ≡ Ok (specs.desc v4 p.raw.now)
+    }
     ensures addresses { (f : _) → result ≡ Ok f → (f.key.src ≡ p.src) × (f.key.dst ≡ p.dst) }
     ensures layout {
         (f : _) → result ≡ Ok f → p.raw.now ≡ p.header.now ++ p.payload.now →
@@ -274,6 +289,7 @@ pub fn part(p: Packet<'_>) -> Result<Part<'_>, Error>
 }
 
 fn decode(xs: &[u8]) -> Result<Part<'_>, Error>
+    ensures accepts { (v4 : Bool) → specs.Readable v4 xs.now → result ≡ Ok (specs.desc v4 xs.now) }
     ensures layout { (f : _) → result ≡ Ok f → specs.Layout xs.now f }
     ensures flow { (f : _) → result ≡ Ok f → specs.Endpoints xs.now f.key }
 {
@@ -303,6 +319,7 @@ impl Metadata {
     // RFC 3168 §5.3. Record CE from any fragment. The header comes
     // exclusively from offset zero, independent of arrival order.
     fn observe(&mut self, v4: bool, xs: &[u8], f: Part<'_>) -> Result<(), Error>
+        ensures accepts { specs.Safe self.old v4 xs.now f → result ≡ Ok tt }
         ensures update { result ≡ Ok tt → self.new ≡ specs.update self.old v4 xs.now f }
         ensures compatible { result ≡ Ok tt → self.new.plain ≡ true → self.new.ect ≡ false }
     {
@@ -329,6 +346,10 @@ impl Metadata {
     }
 
     fn emit(mut self, v4: bool, body: &[u8]) -> Result<Vec<u8>, Error>
+        ensures accepts {
+            specs.Fits v4 (length self.header) (length body.now) →
+            result ≡ Ok (specs.wire (specs.adjusted self v4) body.now v4)
+        }
         ensures bytes { (out : _) → result ≡ Ok out → out ≡ specs.wire (specs.adjusted self v4) body.now v4 }
         ensures size { (out : _) → result ≡ Ok out → length out ≡ length self.header + length body.now }
     {
@@ -342,12 +363,12 @@ impl Metadata {
 /// explicitly budgeted Reassembly slot with caller-supplied monotonic time.
 pub fn reassemble(batch: &[Vec<u8>]) -> Result<Vec<u8>, Error>
     ensures exact { (out : _) → result ≡ Ok out → specs.Assembled batch.now out }
+    ensures delivered { (p : specs.Plan) → specs.Deliverable p batch.now → result ≡ Ok (specs.expected p) }
 {
     if batch.len() > 8192 { return Err(Error::Fragment); }
-    let Some(packet) = batch.first() else { return Err(Error::Fragment); };
-    let initial = parse(packet)?;
-    let v4 = initial.source().is_ipv4();
-    let key = part(initial)?.key;
+    let Some((packet, _)) = batch.split_first() else { return Err(Error::Fragment); };
+    let key = decode(packet)?.key;
+    let v4 = key.is_ipv4();
     let Some(mut slot) = Reassembly::new(key, if v4 { 65515 } else { 65535 }, 1) else { return Err(Error::Length); };
     let mut meta = Metadata { header: Vec::new(), ce: false, plain: false, ect: false };
     for datagram in batch {

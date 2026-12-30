@@ -5,6 +5,7 @@
 
 use rattler_ip::{IpAddr, from_octets};
 use rattler_forward::{checksum, decrement, replace_word};
+ghost { from Rattle.rattler_packet.types use Error };
 
 #[derive(Clone, Copy)]
 pub enum Error {
@@ -81,6 +82,7 @@ impl<'a> Packet<'a> {
 #[total]
 fn exact(actual: usize, declared: usize) -> Result<(), Error>
     ensures { result ≡ Ok tt ↔ actual ≡ declared }
+    ensures errors { (e : _) → result ≡ Err e → (e ≡ Error.Length) ⊎ (e ≡ Error.Truncated) }
 {
     if actual < declared { Err(Error::Truncated) }
     else if actual > declared { Err(Error::Length) }
@@ -91,6 +93,7 @@ fn exact(actual: usize, declared: usize) -> Result<(), Error>
 #[total]
 fn ipv4_options(mut bytes: &[u8]) -> Result<(), Error>
     ensures { result ≡ Ok tt ↔ specs.options bytes.now ≡ true }
+    ensures errors { (e : _) → result ≡ Err e → e ≡ Error.OptionLength }
 {
     while let Some((&kind, rest)) = bytes.split_first() {
         if kind == 0 {
@@ -117,8 +120,15 @@ pub fn parse(raw: &[u8]) -> Result<Packet<'_>, Error>
     ensures partition { (p : _) → result ≡ Ok p → length p.header.now + length p.payload.now ≡ length raw.now }
     ensures bytes { (p : _) → result ≡ Ok p → raw.now ≡ p.header.now ++ p.payload.now }
     ensures fields { (p : _) → result ≡ Ok p → specs.View raw.now p.header.now p.options.now p.src p.dst p.hops p.next }
+    ensures controls {
+        (p : _) → result ≡ Ok p → specs.Framed raw.now × (specs.ipv4 raw.now ≡ specs.is_v4 p.src)
+        × (p.hops ≡ specs.counter raw.now)
+        × (specs.ipv4 raw.now ≡ true → p.header.now ≡ specs.take (specs.ihl raw.now) raw.now) }
     ensures accepts4 { (e : _) → result ≡ Err e → (n : ℕ) → ¬ specs.Frame4 raw.now n }
     ensures accepts6 { (e : _) → result ≡ Err e → (first : ℕ) → ¬ specs.Frame6 raw.now first }
+    ensures errors {
+        (e : _) → result ≡ Err e →
+        (e ≡ Error.Version) ⊎ (e ≡ Error.Truncated) ⊎ (e ≡ Error.Length) ⊎ (e ≡ Error.OptionLength) }
 {
     let Some(&first) = raw.first() else { return Err(Error::Truncated); };
     match first >> 4 {
@@ -162,11 +172,14 @@ pub fn extension(kind: u8, data: &[u8]) -> Result<Option<Extension<'_>>, Error>
     ensures bounds { (e : _) → result ≡ Ok (Some e) → length e.bytes.now + length e.rest.now ≡ length data.now }
     ensures minimum { (e : _) → result ≡ Ok (Some e) → 8 ≤ length e.bytes.now }
     ensures bytes { (e : _) → result ≡ Ok (Some e) → data.now ≡ e.bytes.now ++ e.rest.now }
+    ensures suffix { (e : _) → result ≡ Ok (Some e) → e.rest.now ≡ specs.drop (length e.bytes.now) data.now }
     ensures tag { (e : _) → result ≡ Ok (Some e) → e.kind ≡ kind }
     ensures first { (e : _) → result ≡ Ok (Some e) → specs.get_elem? data.now 0 ≡ Some e.next }
     ensures prefix { (e : _) → result ≡ Ok (Some e) → specs.get_elem? e.bytes.now 0 ≡ Some e.next }
     ensures fragment { (e : _) → result ≡ Ok (Some e) → kind ≡ 44 → length e.bytes.now ≡ 8 }
     ensures extent { (e : _) → result ≡ Ok (Some e) → specs.Extent kind data.now (length e.bytes.now) }
+    ensures terminal { result ≡ Ok None ↔ specs.Terminal kind }
+    ensures accepts { (e : _) → result ≡ Err e → kind ≡ 44 → length data.now < 8 }
 {
     if !matches!(kind, 0 | 43 | 44 | 51 | 60) { return Ok(None); }
     if data.len() < 2 { return Err(Error::Truncated); }
@@ -210,6 +223,16 @@ pub struct Upper<'a> {
 #[total]
 pub fn walk(packet: Packet<'_>, limit: u8) -> Result<Upper<'_>, Error>
     ensures bound { (u : _) → result ≡ Ok u → u.count ≤ limit }
+    ensures accepts { (e : _) → result ≡ Err e → ¬ specs.Walkable packet.src packet.next packet.payload.now limit }
+    ensures terminal {
+        (u : _) → result ≡ Ok u → specs.Walkable packet.src packet.next packet.payload.now limit →
+        packet.next ≡ 44 → u.protocol ≡ specs.get_or packet.payload.now 0 0 }
+    ensures fragment_data {
+        (u : _) → result ≡ Ok u → specs.Walkable packet.src packet.next packet.payload.now limit →
+        packet.next ≡ 44 → (u.count ≡ 1) × (u.data.now ≡ specs.drop 8 packet.payload.now) }
+    ensures direct {
+        (u : _) → result ≡ Ok u → specs.Terminal packet.next →
+        (u.count ≡ 0) × (u.protocol ≡ packet.next) × (u.data.now ≡ packet.payload.now) × (u.noninitial ≡ false) }
 {
     if !packet.src.is_ipv6() { return Err(Error::Version); }
     let mut protocol = packet.next;
@@ -247,6 +270,14 @@ pub fn walk(packet: Packet<'_>, limit: u8) -> Result<Upper<'_>, Error>
 pub fn forward(raw: &mut [u8]) -> Result<(), Error>
     ensures size { length raw.new ≡ length raw.old }
     ensures unchanged { (e : _) → result ≡ Err e → raw.new ≡ raw.old }
+    ensures accepts { (result ≡ Ok tt) ↔ specs.Eligible raw.old }
+    ensures bytes { result ≡ Ok tt → raw.new ≡ specs.changed raw.old }
+    ensures recomputed { result ≡ Ok tt → specs.ipv4 raw.old ≡ true → specs.Recomputed raw.old raw.new }
+    ensures expired { (result ≡ Err Error.Expired) ↔ (specs.Framed raw.old × (specs.counter raw.old ≤ 1)) }
+    ensures checksum { (result ≡ Err Error.Checksum) ↔ specs.BadChecksum raw.old }
+    ensures malformed {
+        (e : _) → result ≡ Err e → (¬ specs.Framed raw.old) ↔
+        ((e ≡ Error.Version) ⊎ (e ≡ Error.Truncated) ⊎ (e ≡ Error.Length) ⊎ (e ≡ Error.OptionLength)) }
 {
     let view = parse(raw)?;
     let Some(hops) = decrement(view.hops) else { return Err(Error::Expired); };

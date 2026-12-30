@@ -1,0 +1,227 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌, bit_and, bit_or
+from native.Bits use
+   bit_and-two-pow-sub-one, bit_and-div-two-pow, bit_and-mod-two-pow, bit_and-zero,
+   bit_or_comm, mul-two-pow-bit_or, bit_and-two-pow, test_bit_def
+from native.Bool use eqb
+from native.List use
+   length, take, drop, get_or, set, get_or-append, get_or-append_right, get_or-take,
+   get_or-drop, drop_left, get_or-set-ne, get_or-set_same, length-append, length-drop, length-set,
+   length-take_of_le
+from std.Bool use Bool, true, false, cond, not
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from Rattle.core.specs.Numbers.Bits use big_endian
+from Rattle.rattler_forward.specs use raw, checked
+from Rattle.rattler_fragments.specs use piece
+from Rattle.rattler_datagram.specs.Wire use Bytes, byte, word, put16, wire, fragment_header, v4_header
+from Rattle.rattler_datagram.specs.Read use size4, desc
+from Rattle.rattler_datagram.specs.Send use Cuts, begin, append, template
+from Rattle.rattler_datagram.specs.Order use ExactSpans, span
+
+abbrev field6 : ℕ → Bool → ℕ
+field6 off more = bit_or off (cond more 1 0)
+
+abbrev field4 : ℕ → Bool → ℕ
+field4 off more = bit_or (off / 8) (cond more 8192 0)
+
+-- The offset and MF bit use different masks in each protocol.
+flags6 : (off : ℕ) (more : Bool) → off % 8 ≡ 0 → off < 65536
+    → (field6 off more < 65536) × (bit_and (field6 off more) 65528 ≡ off)
+    × (not (eqb (bit_and (field6 off more) 1) 0) ≡ more)
+flags6 off more aligned small =
+    let w = field6 off more in
+    let low = cond more 1 0 in
+    let high : off ≡ (off / 8) * 8 = omega only aligned in
+    let value : w ≡ off + low = grind only (high, mul-two-pow-bit_or 3 (off / 8) low grind_qf) in
+    let upper : bit_and w 65528 / 8 ≡ w / 8 =
+         bit_and-div-two-pow 3 w 65528 ∙ bit_and-two-pow-sub-one 13 (w / 8)
+         ∙ (grind only (value, small, aligned)) in
+    let lower : bit_and w 65528 % 8 ≡ 0 =
+         bit_and-mod-two-pow 3 w 65528 ∙ bit_and-zero (w % 8) in
+    grind only (value, upper, lower, aligned, small, bit_and-two-pow-sub-one 1 w)
+
+flags4 : (off : ℕ) (more : Bool) → off % 8 ≡ 0 → off < 65536
+    → (field4 off more < 65536) × (bit_and (field4 off more) 8191 * 8 ≡ off)
+    × (not (eqb (bit_and (field4 off more) 8192) 0) ≡ more)
+flags4 off more aligned small =
+    let w = field4 off more in
+    let high = cond more 1 0 in
+    let plus : cond more 8192 0 ≡ high * 8192 = grind_qf in
+    let value : w ≡ high * 8192 + off / 8 =
+        bit_or_comm (off / 8) (cond more 8192 0) ∙ ap (λ i. bit_or i (off / 8)) plus
+        ∙ mul-two-pow-bit_or 13 high (off / 8) (omega only small) in
+    grind only (value, aligned, small, bit_and-two-pow-sub-one 13 w, bit_and-two-pow 13 w, test_bit_def w 13)
+
+pub size_put : (h : Bytes) (i x : ℕ) → i + 2 ≤ length h → length (put16 h i x) ≡ length h
+size_put h i x fits =
+    let tail = drop 2 (drop i h) in
+    omega only (length-append (take i h) (big_endian 2 x ++ tail),
+      length-append (big_endian 2 x) tail, length-take_of_le i h (omega only fits),
+      length-drop 2 (drop i h), length-drop i h, fits)
+
+pub keep : (h : Bytes) (i x j : ℕ) → i + 2 ≤ length h → (j < i) ⊎ (i + 2 ≤ j)
+    → byte (put16 h i x) j ≡ byte h j
+keep h i x j fits (inl before) =
+    let len = length-take_of_le i h (omega only fits) in
+    get_or-append (take i h) (big_endian 2 x ++ drop 2 (drop i h)) 0 j (omega only (len, before))
+      ∙ get_or-take i h j 0 before
+keep h i x j fits (inr after) =
+    let front = take i h in
+    let tail = drop 2 (drop i h) in
+    let len = length-take_of_le i h (omega only fits) in
+    let k = j - length front - 2 in
+    get_or-append_right front (big_endian 2 x ++ tail) 0 j (omega only (len, after))
+      ∙ get_or-append_right (big_endian 2 x) tail 0 (j - length front) (omega only (len, after))
+      ∙ get_or-drop 2 (drop i h) k 0 ∙ get_or-drop i h (2 + k) 0
+      ∙ ap (byte h) (omega only (len, after))
+
+-- Two-byte fields survive a read in network byte order. Writes elsewhere
+-- in the header and appended payloads leave both of their bytes intact.
+pub read_word : (front tail : Bytes) (i x : ℕ) → length front ≡ i → x < 65536
+    → word (front ++ (big_endian 2 x ++ tail)) i ≡ x
+read_word front tail i x len small =
+    let suffix = big_endian 2 x ++ tail in
+    let a : byte (front ++ suffix) i ≡ byte suffix 0 =
+        get_or-append_right front suffix 0 i (omega only len)
+          ∙ ap (byte suffix) {y = 0} (omega only len) in
+    let b : byte (front ++ suffix) (i + 1) ≡ byte suffix 1 =
+        get_or-append_right front suffix 0 (i + 1) (omega only len)
+          ∙ ap (byte suffix) {y = 1} (omega only len) in
+    omega only (small, a, b)
+
+pub append_word : (xs ys : Bytes) (i : ℕ) → i + 2 ≤ length xs → word (xs ++ ys) i ≡ word xs i
+append_word xs ys i fits = grind only (get_or-append xs ys 0 i (omega only fits),
+     get_or-append xs ys 0 (i + 1) (omega only fits))
+
+pub keep_word : (h : Bytes) (i x j : ℕ) → i + 2 ≤ length h → (j + 2 ≤ i) ⊎ (i + 2 ≤ j)
+    → word (put16 h i x) j ≡ word h j
+keep_word h i x j fits away =
+    grind only (keep h i x j fits (omega only away), keep h i x (j + 1) fits (omega only away))
+
+pub keep_set : (h : Bytes) (i x j : ℕ) → (j + 2 ≤ i) ⊎ (i < j) → word (set h i x) j ≡ word h j
+keep_set h i x j away = grind only (get_or-set-ne h i j x 0 (omega only away),
+    get_or-set-ne h i (j + 1) x 0 (omega only away))
+
+abbrev pub DecodedSpan : Bool → Bytes → Bytes → ℕ → Bool → Type 0
+DecodedSpan v4 frame payload off more =
+    (span v4 frame ≡ piece off (length payload) more) × ((desc v4 frame).bytes ≡ payload)
+
+pub read6 : (h payload : Bytes) (link id off : ℕ) (more : Bool)
+    → length h ≡ 40 → off % 8 ≡ 0 → off < 65536
+    → DecodedSpan false (wire (fragment_header h false link id off more) payload false) payload off more
+read6 h payload link id off more len aligned small =
+    let flags = flags6 off more aligned small in
+    let head = set h link 44 in
+    let base = head ++ [ byte h link ] in
+    let front = base ++ [ 0 ] in
+    let w = field6 off more in
+    let part = front ++ big_endian 2 w in
+    let f = part ++ big_endian 4 id in
+    let count = length f + length payload - 40 in
+    let hdr = put16 f 4 count in
+    let size : length front ≡ 42 = omega only (len, length-set h link 44,
+       length-append head [ byte h link ], length-append base [ 0 ]) in
+    let middle : length part ≡ 44 = omega only (size, length-append front (big_endian 2 w)) in
+    let n : length f ≡ 48 = omega only (middle, length-append part (big_endian 4 id)) in
+    let updated = size_put f 4 count (omega only n) in
+    let field : word (hdr ++ payload) 42 ≡ w =
+       append_word hdr payload 42 (omega only (n, updated))
+       ∙ keep_word f 4 count 42 (omega only n) omega
+       ∙ append_word part (big_endian 4 id) 42 (omega only middle)
+       ∙ read_word front [] 42 w size flags.0 in
+    let bytes : drop 48 (hdr ++ payload) ≡ payload =
+        ap (λ i. drop i (hdr ++ payload)) (sym (updated ∙ n)) ∙ drop_left hdr payload in
+    (grind only (field, bytes, flags), bytes)
+
+-- Version, size and checksum are written after fragmentation. They leave
+-- the fragment word intact and the encoded IHL describes this header.
+pub final4 : (f : Bytes) (n : ℕ) → 20 ≤ length f → length f ≤ 60 → length f % 4 ≡ 0
+    → (length (v4_header f n) ≡ length f)
+        × (byte (v4_header f n) 0 ≡ 64 + length f / 4)
+        × (word (v4_header f n) 6 ≡ word f 6)
+final4 f n lo hi aligned =
+    let ver = 64 + length f / 4 in
+    let total = length f + n in
+    let v = set f 0 ver in
+    let sized = put16 v 2 total in
+    let high = set sized 10 0 in
+    let zero = set high 11 0 in
+    let check = checked (raw true zero) in
+    let enough : 4 ≤ length v = omega only (lo, length-set f 0 ver) in
+    let same : length zero ≡ length f =
+        length-set high 11 0 ∙ length-set sized 10 0
+        ∙ size_put v 2 total enough ∙ length-set f 0 ver in
+    let room : 12 ≤ length zero = omega only (lo, same) in
+    (size_put zero 10 check room ∙ same,
+     keep zero 10 check 0 room omega ∙ get_or-set-ne high 11 0 0 0 omega
+       ∙ get_or-set-ne sized 10 0 0 0 omega ∙ keep v 2 total 0 enough omega
+       ∙ get_or-set_same f 0 ver 0 (omega only lo),
+     keep_word zero 10 check 6 room omega ∙ keep_set high 11 0 6 omega
+       ∙ keep_set sized 10 0 6 omega ∙ keep_word v 2 total 6 enough omega
+       ∙ keep_set f 0 ver 6 omega)
+
+pub read4 : (h payload : Bytes) (link id off : ℕ) (more : Bool)
+    → 20 ≤ length h → length h ≤ 60 → length h % 4 ≡ 0
+    → off % 8 ≡ 0 → off < 65536
+    → DecodedSpan true (wire (fragment_header h true link id off more) payload true) payload off more
+read4 h payload link id off more lo hi padded aligned small =
+    let flags = flags4 off more aligned small in
+    let head = put16 h 4 id in
+    let w = field4 off more in
+    let f = put16 head 6 w in
+    let n = length payload in
+    let hdr = v4_header f n in
+    let frame = hdr ++ payload in
+    let head_size = size_put h 4 id (omega only lo) in
+    let full = size_put head 6 w (omega only (head_size, lo)) ∙ head_size in
+    let ok = final4 f n (omega only (full, lo)) (omega only (full, hi)) (omega only (full, padded)) in
+    let space : 20 ≤ length hdr = omega only (full, lo, ok.0) in
+    let field : word frame 6 ≡ w =
+        append_word hdr payload 6 (omega only space) ∙ ok.2
+        ∙ read_word (take 6 head) (drop 2 (drop 6 head)) 6 w
+             (length-take_of_le 6 head (omega only (head_size, lo))) flags.0 in
+    let version = get_or-append hdr payload 0 0 (omega only space) ∙ ok.1 in
+    let size : size4 frame ≡ length hdr = omega only (full, lo, hi, padded, ok.0, version) in
+    let bytes = ap (λ i. drop i frame) size ∙ drop_left hdr payload in
+    (grind only (field, bytes, flags), bytes)
+
+abbrev pub Shape : Bool → Bytes → Bytes → ℕ → Type 0
+Shape true h copied link = (20 ≤ length h) × (length h ≤ 60) × (length h % 4 ≡ 0)
+    × (length copied ≤ 40) × (length copied % 4 ≡ 0)
+Shape false h copied link = (length h ≡ 40) × (link ≡ 6)
+
+pub read_exact : (h copied payload : Bytes) (v4 : Bool) (link id off : ℕ) (more : Bool)
+    → Shape v4 h copied link → off % 8 ≡ 0 → off < 65536
+    → DecodedSpan v4 (wire (fragment_header (template h copied v4 off) v4 link id off more) payload v4)
+        payload off more
+read_exact h copied payload false link id off more shape aligned small =
+    read6 h payload link id off more shape.0 aligned small
+read_exact h copied payload true link id off more shape aligned small =
+    let alt = length-append (take 20 h) copied in
+    let first = length-take_of_le 20 h shape.0 in
+    read4 (template h copied true off) payload link id off more
+      (grind only (first, alt, shape)) (grind only (first, alt, shape))
+      (grind only (first, alt, shape)) aligned small
+
+pub read_bytes : (h copied payload : Bytes) (v4 : Bool) (link id off : ℕ) (more : Bool)
+    → Shape v4 h copied link → off % 8 ≡ 0 → off < 65536
+    → (desc v4 (wire (fragment_header (template h copied v4 off) v4 link id off more) payload v4)).bytes
+        ≡ payload
+read_bytes h copied payload v4 link id off more shape aligned small =
+    (read_exact h copied payload v4 link id off more shape aligned small).1
+
+pub exact_spans : {h body copied : Bytes} {v4 : Bool} {link mtu id off : ℕ}
+    {frames : List Bytes} (cuts : Cuts h body copied v4 link mtu id off frames)
+    → length body ≤ 65535 → Shape v4 h copied link → ExactSpans cuts
+exact_spans begin _ _ = tt
+exact_spans {h = h} {body = body} {copied = copied} {v4 = v4} {link = link} {id = id}
+    (append {off = off} n more frame prior positive aligned fits _ _ _ _ emitted) limit shape =
+    let payload = drop off (take (off + n) body) in
+    let len : length payload ≡ n = omega only (length-drop off (take (off + n) body),
+           length-take_of_le (off + n) body fits) in
+    (exact_spans prior limit shape,
+      ap (span v4) emitted
+       ∙ (read_exact h copied payload v4 link id off more shape aligned (omega only (limit, fits, positive))).0
+       ∙ ap (λ k. piece off k more) len)

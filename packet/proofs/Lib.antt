@@ -2,3 +2,17 @@
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 pub mod Split
 pub mod Round
+pub mod Forward
+from Forward use verifies
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+from Rattle.rattler_packet.crate.needs use forward-returns-clause-recomputed-goal
+from std.Logic use inl, inr
+
+pub forward-returns-clause-recomputed {𝓁} : forward-returns-clause-recomputed-goal {𝓁}
+forward-returns-clause-recomputed h ok v4 =
+    elim h.if-is_ipv4.branch [
+        inl packet4 ↦ verifies h.args.raw.old h.args.raw.new grind grind grind grind grind grind grind
+      | inr packet6 ↦ grind
+    ]

@@ -1,0 +1,89 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from native.Nat use ℕ_set
+from native.Bridge use le_prop
+from native.Bool use ltb
+from native.List use length
+from std.Bool use Bool, cond
+from std.Path use ◌≡◌, refl, sym, subst
+from std.List use List, [], ◌∷◌, ◌++◌, map, Perm
+use std.List.Perm
+from std.HLevel use Unit-prop, ×_prop, Π_prop, →_prop
+from std.Logic use ∥∥₁_elim
+from Rattle.rattler_fragments.specs use
+    Piece, piece, Valid, ValidAll, Partition, hits, multiplicity, permute
+from Rattle.rattler_datagram.specs.Wire use Bytes
+from Rattle.rattler_datagram.specs.Read use desc
+from Rattle.rattler_datagram.specs.Send use Cuts, begin, append
+
+abbrev pub span : Bool → Bytes → Piece
+span v4 xs = piece (desc v4 xs).offset (length (desc v4 xs).bytes) (desc v4 xs).more
+
+abbrev pub spans : Bool → List Bytes → List Piece
+spans v4 frames = map (span v4) frames
+
+-- A local wire precondition for each actual frame. It mentions neither
+-- slot state nor the behavior of the receiver on a list of frames.
+abbrev pub ExactSpans : {h body copied : Bytes} {v4 : Bool} {link mtu id off : ℕ}
+    {frames : List Bytes} → Cuts h body copied v4 link mtu id off frames → Type 0
+ExactSpans begin = Unit {0}
+ExactSpans {v4 = v4} (append {off = off} n more frame prior _ _ _ _ _ _ _ _) =
+    ExactSpans prior × (span v4 frame ≡ piece off n more)
+
+append_valid : (v4 : Bool) (total : ℕ) (frames : List Bytes) (frame : Bytes)
+    → ValidAll total (spans v4 frames) → Valid total (span v4 frame)
+    → ValidAll total (spans v4 (frames ++ [ frame ]))
+append_valid v4 total [] frame before valid = (valid, tt)
+append_valid v4 total (x ∷ xs) frame before valid =
+    (before.0, append_valid v4 total xs frame before.1 valid)
+
+append_count : (v4 : Bool) (frames : List Bytes) (frame : Bytes) (i : ℕ)
+    → multiplicity i (spans v4 (frames ++ [ frame ]))
+      ≡ multiplicity i (spans v4 frames) + hits i (span v4 frame)
+append_count v4 [] frame i = omega
+append_count v4 (x ∷ xs) frame i = omega only (append_count v4 xs frame i)
+
+-- A partial cut list covers precisely the initial segment [0, off).
+prefix : {h body copied : Bytes} {v4 : Bool} {link mtu id off : ℕ} {frames : List Bytes}
+    (cuts : Cuts h body copied v4 link mtu id off frames) → ExactSpans cuts
+    → ValidAll (length body) (spans v4 frames)
+        × ((i : ℕ) → multiplicity i (spans v4 frames) ≡ cond (ltb i off) 1 0)
+prefix begin _ = (tt, λ i. grind_qf)
+prefix {body = body} {v4 = v4}
+    (append {off = off} {frames = frames} n more frame prior positive align fits middle cont final _ _)
+    exact =
+    let prev = prefix prior exact.0 in
+    let valid : Valid (length body) (piece off n more) = (positive, align, fits, middle, cont, final) in
+    (append_valid v4 (length body) frames frame prev.0
+       (subst (Valid (length body)) (sym exact.1) valid),
+     λ i. grind only (append_count v4 frames frame i, prev.1 i, exact.1))
+
+pub sent_partition : {h body copied : Bytes} {v4 : Bool} {link mtu id : ℕ} {frames : List Bytes}
+    (cuts : Cuts h body copied v4 link mtu id (length body) frames)
+    → ExactSpans cuts → Partition (length body) (spans v4 frames)
+sent_partition cuts exact =
+    let complete = prefix cuts exact in
+    (complete.0, λ i lt. grind only (complete.1 i, lt))
+
+-- Perm is the propositional truncation of Permᴰ. Partition is itself a
+-- proposition, so transporting it does not require selecting a permutation.
+valid_prop : (total : ℕ) (p : Piece) → IsProp (Valid total p)
+valid_prop total p a b = λ i.
+    (le_prop a.0 b.0 i, ℕ_set _ _ a.1 b.1 i, le_prop a.2 b.2 i,
+     (→_prop (ℕ_set _ _)) a.3 b.3 i, (→_prop le_prop) a.4 b.4 i,
+     (→_prop (ℕ_set _ _)) a.5 b.5 i)
+
+all_prop : (total : ℕ) (ps : List Piece) → IsProp (ValidAll total ps)
+all_prop total [] = Unit-prop
+all_prop total (p ∷ ps) = ×_prop (valid_prop total p) (all_prop total ps)
+
+partition_prop : (total : ℕ) (ps : List Piece) → IsProp (Partition total ps)
+partition_prop total ps =
+    ×_prop (all_prop total ps) (Π_prop λ i. →_prop (ℕ_set (multiplicity i ps) 1))
+
+pub ordered_partition : {h body copied : Bytes} {v4 : Bool} {link mtu id : ℕ}
+    {frames arrivals : List Bytes} (cuts : Cuts h body copied v4 link mtu id (length body) frames)
+    → ExactSpans cuts → Perm frames arrivals → Partition (length body) (spans v4 arrivals)
+ordered_partition {body = body} {v4 = v4} {arrivals = arrivals} cuts exact order =
+    ∥∥₁_elim (Perm.map (span v4) order) (partition_prop (length body) (spans v4 arrivals))
+      λ witness. permute (length body) witness (sent_partition cuts exact)

@@ -92,8 +92,38 @@ exactly when the final extent is known and every byte up to it is marked.
 An accepted insert returns Complete exactly when the resulting slot
 satisfies that condition. The `contents` clause gives the exact slice.
 
+### Acceptance in any order
+
+[Model.antt](specs/Model.antt) defines a partition as valid `Piece` values
+whose half-open ranges cover each payload byte exactly once. Each range
+has positive length and an aligned start. Non-final ranges have aligned
+lengths and stop before the total. A final range ends at the total.
+
+[Delivery.antt](specs/Delivery.antt) proves `any_order` for every
+`std.List.Permᴰ` derivation, including an arrival of the final range first.
+Start with a fresh slot and a positive total within its capacity. For
+each byte the mark plus the number of remaining ranges containing it
+stays equal to one. This proves vacancy for the next range, enough unused
+capacity and the absence of premature completion. The last byte's mark
+determines whether the final extent is known. With no ranges left,
+`Ready` holds and the final extent equals the original total.
+
+The link to the executable is the recursive `Accept` contract.
+`FlowKey::new` succeeds for `ValidKey`. For a valid family-specific
+`Capacity`, `Reassembly::new` succeeds and establishes `Initial`.
+For a nonempty suffix, `Accept` gives `Eligible` for its head. Use the same
+key and a time before the fixed deadline on every call. The `accept`
+clause then guarantees Pending or Complete. The `applied` clause preserves
+the key, deadline, capacity and active state and gives the transition
+needed by `Accept` for the suffix. At the empty suffix the `ready` and
+`size` clauses of `payload()` guarantee a slice of the original length.
+The span theorem concerns acceptance and length. The per-byte content
+guarantees are in `stored`, `kept` and the [batch proof](../datagram/README.md).
+
 [The executable checks](check/src/main.rt) cover edge lengths, malformed
 ranges, gaps, arrival order, foreign keys, overlap and deadline transitions.
+They include all six orders of three unequal pieces with exact and excess
+capacity for each family, checking statuses and payload bytes.
 These slot proofs assume a validated fragment description. Packet
 decoding, resource exhaustion, the clock source and uniqueness of live
 flow identities remain outside these claims.

@@ -12,14 +12,19 @@
 | Complete batch reassembly | 0.3.0 | [Every fragment, unique byte ownership and final header](datagram/README.md), [constant-time readiness](fragments/README.md) |
 | First-fragment bounds | 0.3.0 | [UDP-Lite, SCTP and DCCP](docs/RFC.md), [send and receive tests](oracle/fragment_test.go) |
 | Index construction and compression study | 0.3.0 | [240 measurements on 16 fixtures](benchmarks/construction/README.md). Retain the verified binary trie. |
+| Acceptance in any arrival order | 0.4.0 | [Sender to receiver theorem and conditions](datagram/README.md#when-delivery-is-guaranteed), [delivery tests](oracle/delivery_test.go) |
+| Exact forwarding bytes | 0.4.0 | [Hop mutation, checksum recomputation and rejection](packet/proofs/Forward.antt) |
+| Packed lookup latency | 0.4.0 | [256 paired Go comparisons](benchmarks/latency/README.md). Keep the verified binary trie. |
 
 ## Further work
 
-- Connect the sender and receiver theorems with a sufficient condition
-  for acceptance under arbitrary delivery permutations, including option
-  copying and ID assignment.
-- Extend the forwarding contract to the exact bytes after hop mutation.
-- Evaluate compressed lookup latency before considering a new index.
-  A production alternative would also need a proof against reference LPM.
+- Derive the frame admission predicates directly from the source
+  packet and MTU. Extend acceptance to IPv6 extension chains and
+  transport-specific first-fragment requirements.
+- Connect forwarding of each fragment to forwarding the whole datagram,
+  including a network marking some fragments CE.
+- Measure an index that tests skipped bits before descending, across
+  multiple route distributions. A production change would also require
+  a proof of equivalence to reference LPM.
 
 Live changes in consumers require a separate task for each project.

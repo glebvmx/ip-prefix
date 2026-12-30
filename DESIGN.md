@@ -111,6 +111,13 @@ to 8,192 fragments and builds the final header from offset zero. It
 checks lengths again and recomputes the IPv4 checksum. This API owns no
 global flow state, clock, eviction queue or network I/O.
 
+The [delivery proof](datagram/specs/Transit.antt) constructs a plan from
+the sender's header, body and ID. The plan is proof data. It requires
+no new wire fields, reordering pass or runtime copy. The receiver first
+decodes one frame to choose a key and capacity. It processes the entire
+batch in arrival order, including that frame. This ties the streaming
+slot's contracts to a byte-level specification of the final result.
+
 ## Indexed lookup
 
 The [immutable radix index](radix/README.md) stores original indices and
@@ -119,3 +126,6 @@ A traversal follows one path and compares its candidates with the same
 first-index tie rule as the linear search. The extra table storage trades
 memory and index construction time for repeated lookups. All consumers
 can retain the reference search for small or short-lived tables.
+A [paired Go study](benchmarks/latency/README.md) found that packing
+unary nodes loses the early exit at a one-sided root on these fixtures.
+The production index continues to inspect each branch bit.

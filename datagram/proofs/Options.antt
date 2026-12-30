@@ -1,0 +1,37 @@
+-- SPDX-License-Identifier: Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod Options ⦃this_target : ThisTarget⦄ where
+use Rattle.rattler_datagram.crate.needs as goals
+from Rattle.rattler_datagram.specs.Options use Selected, fresh, nop, tlv, eol, all
+from std.List use [], ◌∷◌
+from Rattle.rattler_datagram.specs.Wire use Bytes
+from native.List use length
+from std.Path use ◌≡◌, refl
+
+empty : (xs : Bytes) → length xs ≡ 0 → xs ≡ []
+empty [] _ = refl
+empty (x ∷ xs) bound = absurd (omega only bound)
+
+pub copy_options-loop-options-init {𝓁} : goals.copy_options-loop-options-init-goal {𝓁}
+copy_options-loop-options-init h = rw h.new-out.ensures.value fresh
+
+pub copy_options-loop-options-preserved {𝓁} : goals.copy_options-loop-options-preserved-goal {𝓁}
+copy_options-loop-options-preserved h = nop grind_qf
+
+pub copy_options-loop-options-preserved-2 {𝓁} : goals.copy_options-loop-options-preserved-2-goal {𝓁}
+copy_options-loop-options-preserved-2 h =
+    let a = h.in-Some.field-0 in
+    let n = h.in-Some-first.field-0.now in
+    let prior : Selected h.args.options.now (a.0.now ∷ a.1.now) h.loop-options.out = grind_qf in
+    let step = tlv a.0.now n prior h.if-t-eq0.is h.if-t-eq1.is grind_qf grind_qf grind_qf in
+    grind_qf step
+
+pub copy_options-returns-then-t-eq0-clause-selection {𝓁} : goals.copy_options-returns-then-t-eq0-clause-selection-goal {𝓁}
+copy_options-returns-then-t-eq0-clause-selection h out ok =
+    let prior : Selected h.args.options.now (0 ∷ h.in-Some.field-0.1.now) h.loop-options.out = grind_qf in
+    grind_qf (eol prior)
+
+pub copy_options-returns-clause-selection {𝓁} : goals.copy_options-returns-clause-selection-goal {𝓁}
+copy_options-returns-clause-selection h out ok =
+    let prior : Selected h.args.options.now [] h.loop-options.out = grind_qf (empty h.loop-options.options.now grind_qf) in
+    grind_qf (all prior)

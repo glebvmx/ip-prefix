@@ -1,0 +1,99 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Rattle.rattler_fragments.specs.Store use Vacant, mark, zeros
+from Rattle.rattler_fragments.specs.Count use Gapless, population
+pub from Rattle.std.specs.System.NetRanges use is_v4
+from native.List use length, take, drop
+from native.Bool use leb, ltb
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌, ◌+◌, ◌%◌
+from std.Bool use Bool, false, true, cond, ◌&&◌
+from std.Path use ◌≡◌
+from std.Logic use ◌⊎◌
+from std.List use List, [], ◌∷◌
+
+pub record Piece : Type 0 where
+  pub offset : ℕ
+  pub len : ℕ
+  pub more : Bool
+
+abbrev pub Addr : Type 0
+Addr = ℕ ⊎ ℕ
+
+pub record Key : Type 0 where
+  pub src : Addr
+  pub dst : Addr
+  pub id : ℕ
+  pub protocol : ℕ
+
+pub record Slot : Type 0 where
+  pub key : Key
+  pub deadline : ℕ
+  pub buffer : List ℕ
+  pub used : List Bool
+  pub count : ℕ
+  pub high : ℕ
+  pub end : ℕ
+  pub closed : Bool
+
+abbrev pub Ready : Slot → Type 0
+Ready s = (s.closed ≡ false) × (0 < s.end) × Gapless s.used s.end
+
+abbrev pub ValidKey : Addr → Addr → ℕ → Type 0
+ValidKey src dst id = (is_v4 src ≡ is_v4 dst) × (is_v4 src ≡ true → id ≤ 65535)
+
+abbrev pub Capacity : Key → ℕ → Type 0
+Capacity k n = (0 < n) × (n ≤ 65535) × (is_v4 k.src ≡ true → n ≤ 65515)
+
+abbrev pub Initial : Slot → Type 0
+Initial s = (s.closed ≡ false) × (s.high ≡ 0) × (s.end ≡ 0)
+    × (s.used ≡ zeros (length s.buffer)) × (s.count ≡ 0)
+
+abbrev pub piece : ℕ → ℕ → Bool → Piece
+piece off n more = record { offset = off; len = n; more = more }
+
+-- Checks on the next interval, independent of the flow key and the clock.
+abbrev pub Eligible : Slot → Piece → Type 0
+Eligible s p =
+    let last = p.offset + p.len in
+    (s.closed ≡ false) × ((s.end ≡ 0) ⊎ (s.count < s.end))
+    × (0 < p.len) × (p.offset % 8 ≡ 0)
+    × (last ≤ length s.buffer) × (s.count + p.len ≤ length s.buffer)
+    × (p.more ≡ true → (p.len % 8 ≡ 0) × (last < length s.buffer)
+                         × ((s.end ≡ 0) ⊎ (last ≤ s.end)))
+    × (p.more ≡ false → (s.end ≡ 0) × (s.high ≤ last))
+    × Vacant (take p.len (drop p.offset s.used))
+
+abbrev pub Applied : Slot → Piece → Slot → Type 0
+Applied s p t =
+    (t.key ≡ s.key) × (t.deadline ≡ s.deadline) × (t.closed ≡ false)
+    × (length t.buffer ≡ length s.buffer) × (length t.used ≡ length t.buffer)
+    × ((t.high ≡ s.high) ⊎ (t.high ≡ p.offset + p.len))
+    × (p.more ≡ false → t.end ≡ p.offset + p.len)
+    × (p.more ≡ true → t.end ≡ s.end)
+    × (t.used ≡ mark s.used p.offset p.len)
+    × (t.count ≡ population t.used)
+
+abbrev pub Valid : ℕ → Piece → Type 0
+Valid total p = (0 < p.len) × (p.offset % 8 ≡ 0) × (p.offset + p.len ≤ total)
+    × (p.more ≡ true → p.len % 8 ≡ 0)
+    × (p.more ≡ true → p.offset + p.len < total)
+    × (p.more ≡ false → p.offset + p.len ≡ total)
+
+abbrev pub ValidAll : ℕ → List Piece → Type 0
+ValidAll total [] = Unit {0}
+ValidAll total (p ∷ ps) = Valid total p × ValidAll total ps
+
+abbrev pub hits : ℕ → Piece → ℕ
+hits i p = cond (leb p.offset i && ltb i (p.offset + p.len)) 1 0
+
+abbrev pub multiplicity : ℕ → List Piece → ℕ
+multiplicity i [] = 0
+multiplicity i (p ∷ ps) = hits i p + multiplicity i ps
+
+abbrev pub Partition : ℕ → List Piece → Type 0
+Partition total ps = ValidAll total ps × ((i : ℕ) → i < total → multiplicity i ps ≡ 1)
+
+-- Every prefix can be extended by the next insert. The empty suffix
+-- gives the positive payload contract with the original total length.
+abbrev pub Accept : Slot → ℕ → List Piece → Type 0
+Accept s total [] = Ready s × (s.end ≡ total)
+Accept s total (p ∷ ps) = Eligible s p × ((t : Slot) → Applied s p t → Accept t total ps)

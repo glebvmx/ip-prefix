@@ -1,4 +1,4 @@
-# RFC coverage in 0.3.0
+# RFC coverage in 0.4.0
 
 Coverage includes address, prefix and packet operations. Each row states what
 can be checked today. [Proof inventory](../PROOFS.md) · [Test cases](../oracle/differential_test.go)
@@ -36,5 +36,9 @@ broadcast operation in this API.
 | [RFC 3828 §3](https://www.rfc-editor.org/rfc/rfc3828.html#section-3), [RFC 9260 §3.1](https://www.rfc-editor.org/rfc/rfc9260.html#section-3.1), [RFC 4340 §5](https://www.rfc-editor.org/rfc/rfc4340.html#section-5) | Besides TCP, UDP and ICMPv6, both IPv6 paths enforce 8 bytes for UDP-Lite, 12 bytes for the SCTP common header, and the DCCP type, X bit and Data Offset bounds | No validation of SCTP chunks, transport checksums, DCCP option contents or endpoint state. |
 | [RFC 3168 §5.3](https://www.rfc-editor.org/rfc/rfc3168.html#section-5.3) | Batch reassembly retains CE from any fragment and rejects a mixture of Not-ECT and ECN-capable fragments | Without CE, mixed ECT(0) and ECT(1) retain the codepoint at offset zero. The payload-only slot leaves header processing to its caller. |
 
-The packet modules provide building blocks. These rows do not certify a
+The [forwarding proof](../packet/README.md) covers the complete
+one-hop byte change. The [arrival order proof](../datagram/README.md#when-delivery-is-guaranteed)
+assumes unchanged frames in a restricted wire profile. Transport-specific
+first-fragment checks and multi-header IPv6 delivery have differential
+tests. The packet modules provide building blocks. These rows do not certify a
 complete forwarding implementation or a deployed router.

@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: Apache-2.0
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌≤◌, ◌<◌, bit_and, bit_or
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌≤◌, ◌<◌, bit_and, bit_or
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Bool use Bool, true, false, cond
-from std.Path use ◌≡◌
+from std.Path use ◌≡◌, refl, ap, ◌∙◌
 from native.List use length, take, drop, get_or, get_elem?
 from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
 from Rattle.core.specs.Sequences.Slice use set
@@ -137,3 +137,12 @@ fragment_header h v4 link id offset more = cond v4
     (put16 (put16 h 4 id) 6 (bit_or (offset / 8) (cond more 8192 0)))
     ((((set h link 44 ++ [ byte h link ]) ++ [ 0 ])
         ++ big_endian 2 (bit_or offset (cond more 1 0))) ++ big_endian 4 id)
+
+pub bytes_eq : (xs ys : Bytes) → length xs ≡ length ys
+    → ((i : ℕ) → i < length xs → byte xs i ≡ byte ys i) → xs ≡ ys
+bytes_eq [] [] _ _ = refl
+bytes_eq [] (y ∷ ys) size _ = absurd (omega only size)
+bytes_eq (x ∷ xs) [] size _ = absurd (omega only size)
+bytes_eq (x ∷ xs) (y ∷ ys) size eq =
+    let tails = bytes_eq xs ys (omega only size) (λ i lt. eq (suc i) (omega only lt)) in
+    ap (λ z. z ∷ xs) (eq 0 omega) ∙ ap (λ zs. y ∷ zs) tails

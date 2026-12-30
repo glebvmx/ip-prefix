@@ -150,6 +150,22 @@ func headerLength(raw []byte) int {
 	return 0
 }
 
+func TestDriverForwardDualZero(t *testing.T) {
+	d := startDriver(t)
+	opts := []byte{0x94, 4, 0, 0}
+	raw := encodePacket(v4src, v4dst, 2, 253, opts, []byte{1, 2, 3})
+	// Move the checksum into the initially zero ID word. The sum of
+	// the other words now admits either representation of zero.
+	copy(raw[4:6], raw[10:12])
+	for _, zero := range []uint16{0x0000, 0xffff} {
+		binary.BigEndian.PutUint16(raw[10:], zero)
+		if wireChecksum(raw[:20+len(opts)]) != 0 {
+			t.Fatalf("invalid dual-zero fixture for checksum %#04x", zero)
+		}
+		d.inspectPacket(t, raw)
+	}
+}
+
 func (d driver) inspectPacket(t *testing.T, raw []byte) {
 	t.Helper()
 	n := headerLength(raw)
