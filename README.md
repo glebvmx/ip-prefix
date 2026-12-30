@@ -49,12 +49,23 @@ Read the [scope and assumptions](PROOFS.md) and [artifact hashes](ci/stand/proof
 With Go 1.27.5 run `ci/public`. For Rattler, the independent Go differential
 suite and fuzzing, follow [stand verification](ci/README.md).
 
-At one million uniformly distributed host routes, median linear lookup took
-110.11 ms for IPv4 and 138.43 ms for IPv6 with Rattler's baseline backend.
-The corresponding Go medians were 2.85 and 4.08 ms. Neither scan recorded
-heap allocations. Table strides were 18 and 32 bytes respectively.
-This reference implementation prioritizes verifiable behavior. See the
-[method](benchmarks/README.md), [all results](benchmarks/results/summary.csv)
-and [roadmap](ROADMAP.md), including the planned radix trie.
+## Packets and indexed routes in 0.2.0
 
-[Apache License 2.0](LICENSE) · [Notices](NOTICE)
+The [packet paths](examples/src/main.rt) build IPv4 and IPv6 datagrams,
+fragment at the source, look up each destination, forward one hop and
+reassemble in reverse order. The result must equal a single unfragmented
+hop. The API also supports borrowed parsing, exact serialization, header
+checksums, expiry, bounded IPv6 extension walks and streaming flow slots.
+
+[Packet integration](docs/INTEGRATION.md#6-and-7-ipv4-and-ipv6-forwarding-examples)
+· [Checksum](forward/README.md) · [Reassembly](fragments/README.md) · [Radix index](radix/README.md)
+
+AnTT connects the immutable radix index to linear search including
+misses, ties and original prefix values. At one million uniform host routes
+median lookup took 11.68 µs for IPv4 and 12.00 µs for IPv6 with the index.
+Linear Rattler took 118.25 and 158.06 ms. No lookup heap allocations were
+observed. Index construction is outside the timer. Median process peak RSS
+rose from 23,148 to 78,316 KiB for IPv4 and from 39,676 to 90,092 KiB for IPv6.
+
+[Method and Go comparison](benchmarks/README.md) · [Results](benchmarks/results/summary.csv)
+· [Roadmap](ROADMAP.md) · [Apache License 2.0](LICENSE) · [Notices](NOTICE)

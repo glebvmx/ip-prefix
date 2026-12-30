@@ -1,0 +1,74 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌-◌, ◌/◌, ◌%◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌, ap, refl, sym, ◌∙◌
+from std.List use List, [], ◌∷◌
+from std.Bool use Bool, true, false, not, cond
+from std.Option use Option, some, none
+from native.Bool use leb
+
+abbrev pub next : ℕ → Option ℕ
+next hops = cond (leb 2 hops) (some (hops - 1)) none
+
+-- The positive representatives run from 1 to 65535. An input of zero
+-- is the only way to obtain the distinct all-zero accumulator.
+abbrev pub fold : ℕ → ℕ
+fold x = x - ((x - 1) / 65535) * 65535
+
+abbrev pub checked : ℕ → ℕ
+checked x = 65535 - fold x
+
+abbrev pub swap : ℕ → ℕ → ℕ → ℕ
+swap check old new = checked (fold ((65535 - check) + (65535 - old)) + new)
+
+abbrev pub part : Bool → ℕ → ℕ
+part high x = cond high (x * 256) x
+
+abbrev pub raw : Bool → List ℕ → ℕ
+raw high [] = 0
+raw high (x ∷ xs) = part high x + raw (not high) xs
+
+pub bounded : (x : ℕ) → fold x ≤ 65535
+bounded x = omega
+
+pub reduce : (x y : ℕ) → fold (fold x + y) ≡ fold (x + y)
+reduce x y = omega
+
+-- RFC 1624, equation (3). A nonzero unchanged word prevents the updated
+-- datagram from becoming all zero. In an IPv4 TTL update the version
+-- nibble alone suffices. A sum divisible by 65535 produces a zero check.
+pub replacement : (rest old new : ℕ)
+    → 0 < rest → old ≤ 65535
+    → swap (checked (rest + old)) old new ≡ checked (rest + new)
+replacement rest old new positive fits = omega
+
+pub expires : (h : ℕ) → h ≤ 1 → next h ≡ none
+expires h small = grind_qf
+
+pub forwarded : (h : ℕ) → 1 < h → (next h ≡ some (h - 1)) × (0 < h - 1) × (h - 1 < h)
+forwarded h live = (grind_qf, omega, omega)
+
+-- Prepend whole words to specify alignment without assuming any indexing
+-- or division primitive. The tail may contain an odd number of bytes.
+abbrev pub word : ℕ → ℕ → ℕ
+word h l = h * 256 + l
+
+abbrev pub prepend : List (ℕ × ℕ) → List ℕ → List ℕ
+prepend [] tail = tail
+prepend (p ∷ ps) tail = p.0 ∷ p.1 ∷ prepend ps tail
+
+abbrev pub total : List (ℕ × ℕ) → ℕ
+total [] = 0
+total (p ∷ ps) = word p.0 p.1 + total ps
+
+pub aligned : (ps : List (ℕ × ℕ)) (a b : ℕ) (xs : List ℕ)
+    → raw true (prepend ps (a ∷ b ∷ xs)) ≡ total ps + raw true xs + word a b
+aligned [] a b xs = omega
+aligned (p ∷ ps) a b xs = omega only (aligned ps a b xs)
+
+pub replace_aligned : (ps : List (ℕ × ℕ)) (a b c d : ℕ) (xs : List ℕ)
+    → 0 < total ps + raw true xs → a < 256 → b < 256
+    → swap (checked (raw true (prepend ps (a ∷ b ∷ xs)))) (word a b) (word c d)
+      ≡ checked (raw true (prepend ps (c ∷ d ∷ xs)))
+replace_aligned ps a b c d xs pos hi lo =
+    rw (aligned ps a b xs, aligned ps c d xs)
+       (replacement (total ps + raw true xs) (word a b) (word c d) pos omega)

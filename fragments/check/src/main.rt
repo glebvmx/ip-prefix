@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Black-box acceptance checks. Each group has a distinct exit status.
+
+#![dialect(Rust)]
+
+use rattler_ip::parse_addr;
+use rattler_fragments::{FlowKey, Reassembly, Status, next_piece};
+
+fn plan() -> Option<bool> {
+    let a = next_piece(31, 0, 35, 20)?;
+    let b = next_piece(31, 8, 36, 20)?;
+    let c = next_piece(31, 24, 27, 20)?;
+    let last = next_piece(65535, 65528, 1280, 48)?;
+    Some(a.offset == 0 && a.len == 8 && a.more
+        && b.offset == 8 && b.len == 16 && b.more
+        && c.offset == 24 && c.len == 7 && !c.more
+        && last.len == 7 && !last.more
+        && next_piece(0, 0, 1280, 48).is_none()
+        && next_piece(65536, 0, 1280, 48).is_none()
+        && next_piece(16, 16, 1280, 48).is_none()
+        && next_piece(16, usize::MAX, 1280, 48).is_none()
+        && next_piece(16, 3, 1280, 48).is_none()
+        && next_piece(16, 0, 48, 48).is_none()
+        && next_piece(16, 0, 55, 48).is_none())
+}
+
+fn boundaries() -> Option<bool> {
+    let a = parse_addr("192.0.2.4")?;
+    let b = parse_addr("192.0.2.5")?;
+    let x = parse_addr("2001:db8::1")?;
+    let y = parse_addr("2001:db8::2")?;
+    let v4 = FlowKey::new(a, b, 65535, 17)?;
+    let v6 = FlowKey::new(x, y, u32::MAX, 17)?;
+    Some(FlowKey::new(a, b, 65536, 17).is_none()
+        && FlowKey::new(a, y, 1, 17).is_none()
+        && FlowKey::new(x, b, 1, 17).is_none()
+        && Reassembly::new(v4, 0, 1).is_none()
+        && Reassembly::new(v4, 65515, 1).is_some()
+        && Reassembly::new(v4, 65516, 1).is_none()
+        && Reassembly::new(v6, 65535, 1).is_some()
+        && Reassembly::new(v6, 65536, 1).is_none()
+        && Reassembly::new(v6, usize::MAX, 1).is_none())
+}
+
+fn isolation() -> Option<bool> {
+    let a = parse_addr("192.0.2.4")?;
+    let b = parse_addr("192.0.2.5")?;
+    let c = parse_addr("192.0.2.6")?;
+    let mapped_a = parse_addr("::ffff:192.0.2.4")?;
+    let mapped_b = parse_addr("::ffff:192.0.2.5")?;
+    let key = FlowKey::new(a, b, 42, 17)?;
+    let mut slot = Reassembly::new(key, 19, 20)?;
+    if !matches!(slot.insert(key, 16, false, b"xyz", 0), Status::Pending) {
+        return Some(false);
+    }
+    for other in [
+        FlowKey::new(c, b, 42, 17)?,
+        FlowKey::new(a, c, 42, 17)?,
+        FlowKey::new(a, b, 43, 17)?,
+        FlowKey::new(a, b, 42, 6)?,
+        FlowKey::new(mapped_a, mapped_b, 42, 17)?,
+    ] {
+        if !matches!(slot.insert(other, 0, true, b"ignored!", 1), Status::Foreign) {
+            return Some(false);
+        }
+    }
+    if !matches!(slot.insert(key, 0, true, b"abcdefgh", 2), Status::Pending)
+        || slot.payload().is_some()
+        || !matches!(slot.insert(key, 8, true, b"ijklmnop", 3), Status::Complete)
+    {
+        return Some(false);
+    }
+    Some(slot.payload()? == b"abcdefghijklmnopxyz"
+        && matches!(slot.insert(key, 8, true, b"modified", 4), Status::Closed)
+        && slot.payload()? == b"abcdefghijklmnopxyz"
+        && !slot.expire(19)
+        && slot.expire(20)
+        && slot.payload().is_none()
+        && !slot.expire(20))
+}
+
+fn overlap(key: FlowKey) -> Option<bool> {
+    for offset in [0usize, 8] {
+        let mut slot = Reassembly::new(key, 32, 10)?;
+        if !matches!(slot.insert(key, 0, true, b"abcdefghijklmnop", 0), Status::Pending)
+            || !matches!(slot.insert(key, offset, true, b"qrstuvwxyz012345", 1), Status::Overlap)
+            || !matches!(slot.insert(key, 16, false, b"xyz", 2), Status::Closed)
+            || slot.payload().is_some()
+        {
+            return Some(false);
+        }
+    }
+    let mut slot = Reassembly::new(key, 32, 10)?;
+    Some(matches!(slot.insert(key, 16, false, b"xyz", 0), Status::Pending)
+        && matches!(slot.insert(key, 8, true, b"abcdefghijklmnop", 1), Status::Overlap)
+        && slot.payload().is_none())
+}
+
+fn invalid(key: FlowKey, offset: usize, more: bool, bytes: &[u8]) -> Option<bool> {
+    let mut slot = Reassembly::new(key, 16, 10)?;
+    Some(matches!(slot.insert(key, offset, more, bytes, 0), Status::Invalid)
+        && matches!(slot.insert(key, 0, false, b"abc", 0), Status::Closed)
+        && slot.payload().is_none())
+}
+
+fn malformed(key: FlowKey) -> Option<bool> {
+    let mut late = Reassembly::new(key, 32, 10)?;
+    let mut early = Reassembly::new(key, 32, 10)?;
+    let mut duplicate = Reassembly::new(key, 32, 10)?;
+    Some(invalid(key, 0, false, b"")?
+        && invalid(key, 7, false, b"abc")?
+        && invalid(key, 0, true, b"abc")?
+        && invalid(key, 8, true, b"abcdefgh")?
+        && invalid(key, 16, false, b"x")?
+        && invalid(key, usize::MAX - 7, false, b"abcd")?
+        && matches!(late.insert(key, 16, true, b"abcdefgh", 0), Status::Pending)
+        && matches!(late.insert(key, 8, false, b"abc", 1), Status::Invalid)
+        && matches!(early.insert(key, 8, false, b"abc", 0), Status::Pending)
+        && matches!(early.insert(key, 16, true, b"abcdefgh", 1), Status::Invalid)
+        && matches!(duplicate.insert(key, 8, false, b"x", 0), Status::Pending)
+        && matches!(duplicate.insert(key, 16, false, b"y", 1), Status::Invalid))
+}
+
+fn expiry(key: FlowKey) -> Option<bool> {
+    let mut slot = Reassembly::new(key, 32, u64::MAX)?;
+    let mut cold = Reassembly::new(key, 32, 0)?;
+    Some(matches!(slot.insert(key, 0, true, b"abcdefgh", u64::MAX - 1), Status::Pending)
+        && matches!(slot.insert(key, 8, false, b"xyz", u64::MAX), Status::Expired)
+        && matches!(slot.insert(key, 8, false, b"xyz", u64::MAX), Status::Closed)
+        && slot.payload().is_none()
+        && cold.expire(0) && !cold.expire(0))
+}
+
+fn main() -> u8 {
+    if plan() != Some(true) { return 1; }
+    if boundaries() != Some(true) { return 2; }
+    if isolation() != Some(true) { return 3; }
+    let Some(src) = parse_addr("2001:db8::1") else { return 4; };
+    let Some(dst) = parse_addr("2001:db8::2") else { return 4; };
+    let Some(key) = FlowKey::new(src, dst, u32::MAX, 17) else { return 4; };
+    if overlap(key) != Some(true) { return 5; }
+    if malformed(key) != Some(true) { return 6; }
+    if expiry(key) != Some(true) { return 7; }
+    0
+}

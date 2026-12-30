@@ -1,0 +1,44 @@
+-- SPDX-License-Identifier: Apache-2.0
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattler_radix.crate.needs as goals
+from Rattle.rattler_radix.specs use add_here, add_one, add_zero, at_head, farther, duplicate
+from std.Logic use inl, inr
+
+pub impl-Radix-insert-returns-then-is_none {𝓁} : goals.impl-Radix-insert-returns-then-is_none-goal {𝓁}
+impl-Radix-insert-returns-then-is_none h =
+    let f = h.fields_of-self in
+    rw (f.is, h.end-self, h.push.ensures.value)
+    (add_here f.depth f.rows f.zero f.one h.args.i h.args.p
+        (elim h.after-if-bits-depth-3.branch [
+          inl short ↦ inl grind_qf
+        | inr leaf ↦ inr (grind_qf, grind_qf)
+        ]))
+
+pub impl-Radix-insert-returns {𝓁} : goals.impl-Radix-insert-returns-goal {𝓁}
+impl-Radix-insert-returns h =
+    let f = h.fields_of-self in
+    rw (f.is, h.end-self) (elim h.if-direction.branch [
+      inl a ↦ rw a.self-is (add_one f.depth f.rows f.zero f.one a.borrow-insert_side.new
+          h.args.i h.args.p grind_qf grind_qf a.insert_side.ensures.value)
+    | inr b ↦ rw b.self-is (add_zero f.depth f.rows f.zero f.one b.borrow-insert_side-else-direction.new
+          h.args.i h.args.p grind_qf grind_qf b.insert_side-else-direction.ensures.value)
+    ])
+
+pub impl-Radix-insert-returns-then-duplicate {𝓁} : goals.impl-Radix-insert-returns-then-duplicate-goal {𝓁}
+impl-Radix-insert-returns-then-duplicate h =
+    let f = h.fields_of-self in
+    let prior = h.duplicate.ensures.value h.if-duplicate.is in
+    rw (h.end-self, f.is) (duplicate f.depth f.rows f.zero f.one h.args.i h.args.p (grind only (prior, h.deref.ensures.value)))
+
+pub duplicate-returns-then-subnet_of {𝓁} : goals.duplicate-returns-then-subnet_of-goal {𝓁}
+duplicate-returns-then-subnet_of h _ =
+    let first = at_head h.args.p h.in-Some.field-0.now h.borrow-next.new grind_qf grind_qf in
+    h.loop-row.invariant (grind_qf first)
+
+pub duplicate-loop-row-preserved {𝓁} : goals.duplicate-loop-row-preserved-goal {𝓁}
+duplicate-loop-row-preserved h rest =
+    let later = farther h.args.p h.in-Some.field-0.now h.borrow-next.new rest in
+    h.loop-row.invariant (grind_qf later)

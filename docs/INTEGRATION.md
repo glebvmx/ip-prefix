@@ -1,7 +1,7 @@
 # Integrating rattler-ip
 
 Use the [standalone consumer](../examples/src/main.rt) to check a dependency
-upgrade. It exercises the five integration patterns below. These examples
+upgrade. It exercises five integration patterns and two complete packet paths. These examples
 describe how to call the library. Each project retains its own protocol
 validation, routing policy and release process.
 
@@ -12,14 +12,14 @@ Set `RATTLE_ROOT` to its `rattle` module directory containing `MODULE.bazel`
 and `build/rattle`. The module name is `rattle` and the IP library module
 name is `rattler_ip`.
 
-Obtain the `rattler_ip-0.1.0.tar.gz` release asset and set
+Obtain the `rattler_ip-0.2.0.tar.gz` release asset and set
 `RELEASE_SHA256` to its trusted 64-digit hexadecimal SHA-256. In the
 directory containing the archive, verify the bytes and print a Bazel
 integrity string.
 
 ```bash
 set -euo pipefail
-archive=rattler_ip-0.1.0.tar.gz
+archive=rattler_ip-0.2.0.tar.gz
 printf '%s  %s\n' "${RELEASE_SHA256:?}" "$archive" | sha256sum --strict -c -
 printf 'sha256-%s\n' "$(openssl dgst -sha256 -binary "$archive" | openssl base64 -A)"
 ```
@@ -30,11 +30,11 @@ the entire integrity value with the string printed above.
 
 ```starlark
 bazel_dep(name = "rattle")
-bazel_dep(name = "rattler_ip", version = "0.1.0")
+bazel_dep(name = "rattler_ip", version = "0.2.0")
 archive_override(
     module_name = "rattler_ip",
-    urls = ["file:///absolute/path/rattler_ip-0.1.0.tar.gz"],
-    strip_prefix = "rattler_ip-0.1.0",
+    urls = ["file:///absolute/path/rattler_ip-0.2.0.tar.gz"],
+    strip_prefix = "rattler_ip-0.2.0",
     integrity = "sha256-REPLACE_WITH_BASE64_DIGEST",
 )
 ```
@@ -51,13 +51,16 @@ rattle_binary(
     name = "consumer",
     deps = [
         "@rattler_ip//:rattler_ip",
+        "@rattler_ip//packet:rattler_packet",
+        "@rattler_ip//datagram:rattler_datagram",
+        "@rattler_ip//radix:rattler_radix",
         "@rattle//library/std",
     ],
 )
 ```
 
 Run `bazel run --override_module="rattle=$RATTLE_ROOT" //examples:consumer`.
-Exit code 0 means all example cases passed. Codes 1 through 5 identify
+Exit code 0 means all example cases passed. Codes 1 through 7 identify
 the failing example in the order below. Keep proof checking enabled.
 The examples are executable tests. For the scope of formal claims, see
 [PROOFS.md](../PROOFS.md).
@@ -152,3 +155,38 @@ granting access. For example, a policy allowing `192.0.2.0/24` and excluding
 `192.0.2.17/32` must still deny that host after any aggregation. Combining
 the two sets with `aggregate` would erase the exception. The consumer
 owns policy precedence, default decisions and installation.
+
+## 6 and 7. IPv4 and IPv6 forwarding examples
+
+The examples construct a 3,000-byte payload, split the source datagram,
+select a route for each fragment, forward once, reverse the fragment order
+and reassemble. The resulting bytes must equal the once-forwarded whole
+datagram. Forwarding at one remaining hop must return expiry without
+modifying the packet. IPv6 also carries a Hop-by-Hop header.
+
+| Target under `@rattler_ip//` | Use |
+|---|---|
+| [packet:rattler_packet](../packet/src/lib.rt) | `parse`, `Packet::emit_into`, `build`, `walk`, `extension`, `forward` |
+| [forward:rattler_forward](../forward/README.md) | Standalone checksum, word replacement, hop decrement |
+| [datagram:rattler_datagram](../datagram/src/lib.rt) | `fragment`, `part`, synchronous `reassemble` |
+| [fragments:rattler_fragments](../fragments/README.md) | Span planning and bounded streaming slots |
+| [radix:rattler_radix](../radix/README.md) | `Radix::new(&prefixes)`, then `lookup(destination)` |
+
+Use one immutable index per routing snapshot. Keep packet storage alive
+for the duration of a borrowed view. `parse` validates structural lengths.
+Check the IPv4 header checksum separately when receiving locally.
+For IPv6 invoke `walk` with an explicit limit and enforce local option
+and protocol policy before dispatch. Noninitial fragments have no
+independently parseable transport header.
+
+Only a source should fragment IPv6. Call `fragment` only when the packet
+is larger than the chosen IP MTU. Pass a unique ID for that datagram.
+A forwarding router must handle an oversized IPv6 datagram according to
+its own Packet Too Big policy. For streaming receivers, cap both the
+number of slots and the sum of their capacities, key by routing domain
+as well as the library key, and expire incomplete IPv6 datagrams within
+60 seconds of the first arrival. Keep atomic IPv6 fragments out of the
+slot table. A streaming caller must track ECN on every accepted fragment
+alongside the slot. Follow the [batch reassembler](../datagram/src/lib.rt)
+to reject inconsistent Not-ECT inputs and preserve CE before calculating
+the final IPv4 checksum. See the [scope matrix](RFC.md) before enabling a new protocol.

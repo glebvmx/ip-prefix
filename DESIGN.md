@@ -72,3 +72,48 @@ The [test driver](driver/README.md) is a separate checked executable.
 Go sends framed data to a resident child for differential checks. The
 [benchmark runner](benchmarks/README.md) performs native batches with no
 IPC in the measured interval. Neither driver belongs to the library API.
+
+## Packet processing
+
+The [packet module](packet/src/lib.rt) borrows exactly one datagram. A
+successful view retains raw bytes alongside header and payload slices.
+`emit_into` copies every bit into an equally sized output. `build` creates
+a fresh header from fields and computes the IPv4 header checksum. It
+does not synthesize transport checksums. Padded frames must be delimited
+before calling `parse`. IPv4 header checksum validation happens in
+`forward` and the fragmentation adapters. Forwarding validates first
+and applies the [one-word update](forward/README.md) to TTL and protocol.
+IPv6 forwarding updates the base hop count. Extension semantics are a
+separate call, so a router can select its own acceptance policy.
+
+`extension` returns one borrowed header and its strictly shorter remainder.
+`walk` bounds the number consumed, checks TLV extents in Hop-by-Hop and
+Destination Options, and stops at noninitial fragments. The caller
+decides how to handle opaque protocols and option action bits.
+
+[Source fragmentation](datagram/src/lib.rt) computes the per-fragment
+header size and asks [next_piece](fragments/README.md) for a span.
+Later IPv4 fragments carry copied options with fresh padding. IPv6
+repeats headers through Routing, or Hop-by-Hop alone if present without
+Routing. The previous Next Header field points to Fragment. The split
+keeps the complete extension chain and known upper-layer headers in
+fragment zero. TCP, UDP and ICMPv6 header sizes are checked. For other
+protocols the caller must enforce the required boundary. Refragmentation
+and atomic IPv6 fragments are excluded from reassembly.
+
+A streaming caller selects a bounded flow slot and deadline. An accepted
+range marks its bytes once. Overlap discards the matching slot. Key
+mismatch leaves it unchanged. A completed payload is exposed only after
+checking every occupancy mark. The synchronous batch helper accepts up
+to 8,192 fragments and builds the final header from offset zero. It
+checks lengths again and recomputes the IPv4 checksum. This API owns no
+global flow state, clock, eviction queue or network I/O.
+
+## Indexed lookup
+
+The [immutable radix index](radix/README.md) stores original indices and
+prefixes, branches on network-order bits, and keeps small buckets.
+A traversal follows one path and compares its candidates with the same
+first-index tie rule as the linear search. The extra table storage trades
+memory and index construction time for repeated lookups. All consumers
+can retain the reference search for small or short-lived tables.

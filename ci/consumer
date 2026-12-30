@@ -13,16 +13,17 @@ printf '%s  %s\n' "$expected" "$archive" | sha256sum --strict -c -
 base=${3:?fresh consumer directory}
 mkdir "$base"
 cp -a examples .bazelrc .bazelversion MODULE.bazel.lock "$base/"
-sed -i 's|"//:rattler_ip"|"@rattler_ip//:rattler_ip"|' "$base/examples/BUILD.bazel"
+sed -i 's|"//|"@rattler_ip//|g' "$base/examples/BUILD.bazel"
+pins=$PWD/ci/stand/proofs.sha256
 sri=$(openssl dgst -sha256 -binary "$archive" | openssl base64 -A)
 cat >"$base/MODULE.bazel" <<MODULE
 module(name = "ip_consumer")
 bazel_dep(name = "rattle")
-bazel_dep(name = "rattler_ip", version = "0.1.0")
+bazel_dep(name = "rattler_ip", version = "0.2.0")
 archive_override(
     module_name = "rattler_ip",
     urls = ["file://$archive"],
-    strip_prefix = "rattler_ip-0.1.0",
+    strip_prefix = "rattler_ip-0.2.0",
     integrity = "sha256-$sri",
 )
 MODULE
@@ -32,6 +33,12 @@ cd "$base"
 cmp bazel-bin/examples/consumer bazel-bin/examples/consumer.verdict
 test ! -s bazel-bin/examples/consumer.verdict.axioms
 cmp bazel-bin/external/rattle+/rattle "$RATTLE_ROOT/build/rattle"
+awk '$2 ~ /^bazel-bin\/(rattler_ip|[a-z]+\/rattler_[a-z]+)\.(contracts|typing|theorem)$/ {
+     sub("^bazel-bin/", "bazel-bin/external/rattler_ip+/", $2)
+     print $1 "  " $2
+     n++
+  } END { if(n!=18) exit 1 }' "$pins" | sha256sum --strict -c -
+grep '  bazel-bin/examples/consumer\.' "$pins" | sha256sum --strict -c -
 bazel-bin/examples/consumer
 check_rattle_tree
 echo "External consumer passed for $expected"

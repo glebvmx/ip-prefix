@@ -2,6 +2,7 @@
 #![dialect(Rust)]
 
 use rattler_ip::{IpAddr, Prefix, aggregate, format_addr, from_octets, lpm, parse_addr};
+use rattler_radix::Radix;
 use std::{env, fs, mem, time::Instant};
 
 
@@ -21,7 +22,7 @@ fn hash_prefix(mut state: u64, p: Prefix) -> u64 {
 }
 
 #[inline(never)]
-fn run_batch(op: &str, table: &mut [Prefix], queries: &[Prefix], text: &[String], wire: &[u8], width: usize) -> u64 {
+fn run_batch(op: &str, table: &mut [Prefix], queries: &[Prefix], text: &[String], wire: &[u8], width: usize, trie: Option<&Radix>) -> u64 {
     let mut sum = 0u64;
     match op {
         "parse" => {
@@ -63,9 +64,13 @@ fn run_batch(op: &str, table: &mut [Prefix], queries: &[Prefix], text: &[String]
             }
         }
         "aggregate" => return aggregate(table) as u64,
-        "lpm" => {
+        "lpm" | "radix" => {
             for q in queries {
-                let index = match lpm(table, q.addr()) {
+                let found = match trie {
+                    Some(index) => index.lookup(q.addr()),
+                    None => lpm(table, q.addr()),
+                };
+                let index = match found {
                     Some((i, _)) => i + 1,
                     None => 0,
                 };
@@ -106,8 +111,9 @@ fn main() {
         }
     }
 
+    let trie = if op == "radix" { Some(Radix::new(table)) } else { None };
     let start = Instant::now();
-    let result = run_batch(&op, table, queries, &text, &wire, width);
+    let result = run_batch(&op, table, queries, &text, &wire, width, trie.as_ref());
     let nanos = start.elapsed().as_nanos();
     let mut fingerprint = result;
     if op == "aggregate" {

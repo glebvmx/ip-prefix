@@ -31,7 +31,7 @@ func (w workload) operations() int {
 	switch w.op {
 	case "aggregate":
 		return 1
-	case "lpm":
+	case "lpm", "radix":
 		// At least four hits and four misses (or default hits) per batch.
 		return max(8, 1_000_000/w.n)
 	case "contains", "overlaps", "intersection":
@@ -53,7 +53,8 @@ func matrix(quick bool) []workload {
 		}
 		for _, n := range sizes {
 			out = append(out, workload{"aggregate", "siblings", width, n},
-				workload{"lpm", "uniform", width, n}, workload{"lpm", "nested", width, n})
+				workload{"lpm", "uniform", width, n}, workload{"lpm", "nested", width, n},
+				workload{"radix", "uniform", width, n}, workload{"radix", "nested", width, n})
 		}
 	}
 	return out
@@ -63,7 +64,7 @@ func (w workload) fixture() []byte {
 	rng := rand.New(rand.NewPCG(0x10203, uint64(w.width)))
 	stride, bits := w.width+1, w.width*8
 	rows := w.n
-	if w.op == "lpm" {
+	if w.op == "lpm" || w.op == "radix" {
 		rows += w.operations()
 	}
 	wire := make([]byte, stride*rows)

@@ -1,0 +1,31 @@
+-- SPDX-License-Identifier: Apache-2.0
+pub mod Store
+pub from Store use *
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool
+from std.Logic use ◌⊎◌
+from std.List use List
+
+pub record Piece : Type 0 where
+  pub offset : ℕ
+  pub len : ℕ
+  pub more : Bool
+
+abbrev pub Addr : Type 0
+Addr = ℕ ⊎ ℕ
+
+pub record Key : Type 0 where
+  pub src : Addr
+  pub dst : Addr
+  pub id : ℕ
+  pub protocol : ℕ
+
+pub record Slot : Type 0 where
+  pub key : Key
+  pub deadline : ℕ
+  pub buffer : List ℕ
+  pub used : List Bool
+  pub count : ℕ
+  pub high : ℕ
+  pub end : ℕ
+  pub closed : Bool

@@ -47,7 +47,11 @@ func TestWorkloads(t *testing.T) {
 				t.Fatal("nonreproducible input")
 			}
 			rows := decode(wire, w.width)
-			if w.op == "lpm" {
+			if w.op == "lpm" || w.op == "radix" {
+				ref := workload{"lpm", w.shape, w.width, w.n}
+				if !bytes.Equal(wire, ref.fixture()) {
+					t.Fatal("radix and LPM inputs differ")
+				}
 				if len(rows)-w.n != w.operations() {
 					t.Fatal("query count")
 				}

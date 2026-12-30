@@ -8,6 +8,7 @@ rattle_binary(
     baseline = True,
     deps = [
         "//:rattler_ip",
+        "//radix:rattler_radix",
         "@rattle//library/std",
     ],
 )

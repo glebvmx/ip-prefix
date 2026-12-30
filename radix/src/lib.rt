@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Bucketed binary radix lookup. Rows retain the input index and host bits.
+#![dialect(Rattle)]
+#![never_panics]
+
+use core::marker::Model;
+use rattler_ip::{IpAddr, Prefix};
+
+type Entry = (usize, Prefix);
+
+#[total]
+fn direction(x: IpAddr, depth: u8) -> bool
+    ensures { result ≡ specs.direction x depth }
+{
+    match x {
+        IpAddr::V4(a) => depth < 32 && ((a.to_bits() >> (31 - depth)) % 2) == 1,
+        IpAddr::V6(a) => depth < 128 && ((a.to_bits() >> (127 - depth)) % 2) == 1,
+    }
+}
+
+#[total]
+fn bucket(rows: &[Entry], addr: IpAddr) -> Option<Entry>
+    ensures { result ≡ specs.bucket addr None rows.now }
+{
+    let mut best: Option<Entry> = None;
+    for row in rows {
+        let better = match best { None => true, Some((_, old)) => row.1.bits() > old.bits() };
+        if row.1.contains(addr) && better { best = Some(*row); }
+    }
+    best
+}
+
+#[total]
+fn prefer(local: Option<Entry>, below: Option<Entry>, depth: u8) -> Option<Entry>
+    ensures { result ≡ specs.prefer local (specs.deeper depth below) }
+{
+    let Some(candidate) = below else { return local; };
+    if candidate.1.bits() <= depth { return local; }
+    let Some(prior) = local else { return below; };
+    if prior.1.bits() < candidate.1.bits() { below } else { local }
+}
+
+/// An owned, immutable index. Dropping the input cannot invalidate a lookup.
+#[derive(Drop)]
+pub struct Radix {
+    depth: u8,
+    rows: Vec<Entry>,
+    zero: Option<Box<Radix>>,
+    one: Option<Box<Radix>>,
+}
+
+impl Model for Radix {
+    ghost Value = { specs.Index };
+    ghost Radix = { λ depth rows zero one. specs.node depth rows zero one };
+    ghost any = { specs.empty };
+}
+
+#[total]
+fn duplicate(rows: &[Entry], p: Prefix) -> bool
+    ensures { result ≡ true → specs.Present p rows.now }
+{
+    for row in rows {
+        if p.bits() == row.1.bits() && p.subnet_of(row.1) { return true; }
+    }
+    false
+}
+
+impl Radix {
+    fn empty(depth: u8) -> Radix
+        ensures { result ≡ specs.empty }
+    {
+        Radix { depth, rows: Vec::new(), zero: None, one: None }
+    }
+
+    // The first four entries can stay above the split. After splitting,
+    // only terminating prefixes may be appended here. This preserves ties.
+    fn insert(&mut self, i: usize, p: Prefix)
+        ensures { specs.Adds self.old self.new i p }
+    {
+        if p.bits() <= self.depth && duplicate(&self.rows, p) { return; }
+        if p.bits() <= self.depth ||
+            (self.rows.len() < 4 && self.zero.is_none() && self.one.is_none()) {
+            self.rows.push((i, p));
+            return;
+        }
+        if direction(p.addr(), self.depth) {
+            insert_side(&mut self.one, self.depth + 1, i, p);
+        } else {
+            insert_side(&mut self.zero, self.depth + 1, i, p);
+        }
+    }
+
+    /// Consume rows in input order. Only terminal duplicates may be discarded.
+    pub fn new(table: &[Prefix]) -> Radix
+        ensures { (x : specs.Addr) → result.find x ≡ specs.scan x 0 None table.now }
+    {
+        let mut tree = Radix::empty(0);
+        let mut index = 0usize;
+        for row in table {
+            tree.insert(index, *row);
+            index += 1;
+        }
+        tree
+    }
+
+    /// Follow one branch per level. Returns the same original row as lpm.
+    #[total]
+    pub fn lookup(&self, addr: IpAddr) -> Option<(usize, Prefix)>
+        ensures { result ≡ self.now.find addr }
+    {
+        let local = bucket(&self.rows, addr);
+        let below = if direction(addr, self.depth) {
+            lookup_side(&self.one, addr)
+        } else {
+            lookup_side(&self.zero, addr)
+        };
+        prefer(local, below, self.depth)
+    }
+}
+
+#[total]
+fn lookup_side(slot: &Option<Box<Radix>>, addr: IpAddr) -> Option<Entry>
+    ensures { result ≡ (specs.side slot.now).find addr }
+{
+    match slot {
+        Some(t) => t.lookup(addr),
+        None => None,
+    }
+}
+
+fn insert_side(slot: &mut Option<Box<Radix>>, depth: u8, i: usize, p: Prefix)
+    ensures { specs.Adds (specs.side slot.old) (specs.side slot.new) i p }
+{
+    match slot {
+        Some(t) => t.insert(i, p),
+        None => {
+            let mut t = Radix::empty(depth);
+            t.insert(i, p);
+            *slot = Some(Box::new(t));
+        }
+    }
+}

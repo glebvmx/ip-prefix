@@ -31,8 +31,8 @@ using the same pinned Rattler dependency.
   aggregate, message framing and consumer policies are checked by tests.
   Allocation counts and timings are observations.
 - The formal model is not a formalization of every paragraph of an RFC.
-  See the [coverage matrix](docs/RFC.md). There is no packet parser,
-  forwarding engine or deployment guarantee in this release.
+  See the [coverage matrix](docs/RFC.md). There is no
+  live forwarding engine or deployment guarantee in this release.
 - The [Rattler trust model](https://github.com/glebvmx/rattler/blob/625e6aad8840fc38b11b022cb30f152ca87b94c8/VERIFICATION.md)
   includes source-to-MIR translation, contract interpretation, the AnTT
   checker and native extensions, toolchain selection and cache integrity.
@@ -48,3 +48,18 @@ the absence of nonempty axiom reports. It includes a passing control, an
 invalid IPv4 /33 membership postcondition and a false IPv6 /65 equality.
 An unrelated error, timeout or missing proof blocks acceptance. A hosted
 Go check alone supplies no AnTT result.
+
+## Packet and route proofs in 0.2
+
+| Scope | Checked fact | Remaining test boundary |
+|---|---|---|
+| [Packet codec](packet/src/lib.rt) | On a successful parse, the borrowed wire value equals the input and header and payload lengths sum to its length. `emit_into` succeeds exactly for an equal-sized buffer, writes those bytes and preserves the buffer on rejection. These postconditions compose to give a lossless parse and emit round trip. | Completeness of acceptance for a given RFC grammar and construction of new headers by `build` are differential tests. |
+| [Forwarding](forward/README.md) | `checksum` refines a folded, alternating byte sum. `replace_aligned` proves equivalence to recomputing after one aligned replacement when the unchanged sum is positive. `decrement` selects expiry or a positive lower counter. `forward` preserves length and leaves input unchanged on errors. | Correct field selection and recomputed header bytes after TTL mutation are tested. No general all-zero equivalence is claimed. |
+| [Chain walk](packet/proofs/Invariants.antt) | Each extension consumes at least eight bytes. The two lengths partition the input size. Count stays within budget. Strict suffix measures prove termination of the walk and both option loops. | Classification, order, malformed option handling and opaque terminals have differential coverage. |
+| [Flow slots](fragments/README.md) | Checked bounds, progress and alignment of planned spans. Accepted bytes and previous marks are preserved. Foreign keys cannot change the slot. Fixed deadline and cleanup contracts. A returned payload has no unoccupied positions. | Counting every set bit, signaling completion, and complete wire-level fragmentation and reconstruction are tested. The [adapter](datagram/src/lib.rt) requires `never_panics`. |
+| [Radix](radix/README.md) | `equivalence` composes constructor, lookup and reference contracts. The result is the same optional pair for every table and query, including duplicates, host bits, misses and mapped inputs. Lookup is total. | No unconditional termination proof for construction or destruction. Space and runtime are measurements. |
+
+The [external consumer](examples/src/main.rt) exercises both families from
+construction through fragmentation, lookup, forwarding and reassembly.
+Its byte-for-byte comparison is an executable test. The verifier checks
+the Rattle source tree and binary pins before trusting cached outputs.

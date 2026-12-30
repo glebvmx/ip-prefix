@@ -166,3 +166,24 @@ func TestDriverProperties(t *testing.T) {
 		d.table(t, table, addr)
 	}
 }
+
+func TestDriverRadixTerminals(t *testing.T) {
+	d := startDriver(t)
+	for _, addr := range []netip.Addr{netip.MustParseAddr("192.0.2.11"), netip.MustParseAddr("::ffff:192.0.2.11"), netip.MustParseAddr("2001:db8::1")} {
+		host := netip.PrefixFrom(addr, addr.BitLen())
+		var rows []netip.Prefix
+		for i := 0; i < 5*addr.BitLen()+8; i++ {
+			rows = append(rows, host)
+		}
+		for n := addr.BitLen() - 1; n >= 0; n-- {
+			p := netip.PrefixFrom(addr, n)
+			rows = append(rows, p, p.Masked())
+		}
+		for i := 0; i < 32; i++ {
+			rows = append(rows, netip.PrefixFrom(addr, 0))
+		}
+		for _, query := range []netip.Addr{addr, addr.Next(), addr.Prev(), addr.Unmap(), addr.Next().Unmap(), netip.IPv6Unspecified(), netip.IPv4Unspecified()} {
+			d.table(t, rows, query)
+		}
+	}
+}

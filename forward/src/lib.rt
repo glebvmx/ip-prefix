@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Internet checksum and hop counters for IPv4 and IPv6 forwarding.
+#![dialect(Rattle)]
+#![total]
+#![never_panics]
+
+/// Return the remaining count after forwarding, or None for an expired packet.
+pub fn decrement(hops: u8) -> Option<u8>
+    ensures { result ≡ specs.next hops }
+{
+    if hops <= 1 { None } else { Some(hops - 1) }
+}
+
+fn add(a: u16, b: u16) -> u16
+    ensures { result ≡ specs.fold (a + b) }
+{
+    let sum = a as u32 + b as u32;
+    (if sum > 65535 { sum - 65535 } else { sum }) as u16
+}
+
+/// Network-order words, padding an odd last byte with a low zero byte.
+/// Include the received checksum when verifying. A valid header returns zero.
+pub fn checksum(bytes: &[u8]) -> u16
+    ensures { result ≡ specs.checked (specs.raw true bytes.now) }
+{
+    let mut acc = 0u16;
+    let mut high = true;
+    for byte in bytes {
+        let n = *byte as u16;
+        let word = if high { n * 256 } else { n };
+        acc = add(acc, word);
+        high = !high;
+    }
+    65535 - acc
+}
+
+/// Update a valid IPv4 header checksum for one replaced 16-bit word.
+pub fn replace_word(check: u16, old: u16, new: u16) -> u16
+    ensures { result ≡ specs.swap check old new }
+{
+    65535 - add(add(65535 - check, 65535 - old), new)
+}

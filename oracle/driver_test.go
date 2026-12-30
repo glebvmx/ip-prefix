@@ -25,6 +25,7 @@ const (
 	aggregate
 	lookup
 	fromOctets
+	radixLookup
 )
 
 type driver struct {
@@ -181,6 +182,12 @@ func (d driver) table(t *testing.T, table []netip.Prefix, addr netip.Addr) {
 	raw, compact := tableBytes(table), tableBytes(Aggregate(table))
 	d.check(t, aggregate, raw, 0, compact)
 	d.check(t, aggregate, compact, 0, compact)
-	want := binary.BigEndian.AppendUint32(nil, uint32(LPM(table, addr)))
-	d.check(t, lookup, append(addrBytes(addr), raw...), 0, want)
+	i := LPM(table, addr)
+	want := binary.BigEndian.AppendUint32(nil, uint32(i))
+	request := append(addrBytes(addr), raw...)
+	d.check(t, lookup, request, 0, want)
+	if i >= 0 {
+		want = append(want, prefixBytes(table[i])...)
+	}
+	d.check(t, radixLookup, request, 0, want)
 }

@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Source fragmentation and reassembly of one bounded, complete batch.
+#![dialect(Rattle)]
+#![never_panics]
+
+use rattler_packet::{Packet, Upper, Error, parse, walk, extension};
+use rattler_forward::checksum;
+use rattler_fragments::{Reassembly, FlowKey, Status, next_piece};
+
+fn copy_options(mut options: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    while let Some((&t, after)) = options.split_first() {
+        if t == 0 { break; }
+        if t == 1 { options = after; continue; }
+        let Some(&n) = after.first() else { return Err(Error::OptionLength); };
+        if n < 2 { return Err(Error::OptionLength); }
+        let Some((option, tail)) = options.split_at_checked(n as usize) else { return Err(Error::OptionLength); };
+        if t & 128 != 0 { out.extend_from_slice(option); }
+        options = tail;
+    }
+    while out.len() % 4 != 0 { out.push(0); }
+    Ok(out)
+}
+
+// Write lengths only after checking the complete size. The checksum covers options.
+fn finish(mut header: Vec<u8>, body: &[u8], v4: bool) -> Result<Vec<u8>, Error> {
+    let n = header.len();
+    if body.len() > 65535 || n > 65575 { return Err(Error::Length); }
+    let total = n + body.len();
+    if v4 {
+        if n < 20 || n > 60 || n % 4 != 0 || total > 65535 { return Err(Error::Length); }
+        header[0] = 0x40 + (n / 4) as u8;
+        header[2..4].copy_from_slice(&(total as u16).to_be_bytes());
+        header[10] = 0;
+        header[11] = 0;
+        let sum = checksum(header.as_slice());
+        header[10..12].copy_from_slice(&sum.to_be_bytes());
+    } else {
+        if n < 40 || total > 65575 { return Err(Error::Length); }
+        header[4..6].copy_from_slice(&((total - 40) as u16).to_be_bytes());
+    }
+    header.extend_from_slice(body);
+    Ok(header)
+}
+
+// Check common upper-layer header lengths on both send and receive. For
+// opaque protocols the caller must validate the upper-layer boundary.
+fn upper_size(upper: Upper<'_>) -> Result<usize, Error> {
+    let n = match upper.protocol {
+        6 => {
+            if upper.data.len() < 20 { return Err(Error::Truncated); }
+            let n = (upper.data[12] >> 4) as usize * 4;
+            if n < 20 { return Err(Error::Length); }
+            n
+        }
+        17 | 58 => 8,
+        _ => 0,
+    };
+    if upper.data.len() < n { return Err(Error::Truncated); }
+    Ok(n)
+}
+
+// Position of the last per-fragment header's Next Header octet, and end
+// of that header. Include pre-routing Destination Options when present.
+fn layout6(p: Packet<'_>) -> Result<(usize, usize, usize), Error> {
+    let upper = walk(p, 7)?;
+    let raw = p.wire();
+    if raw.len() > 65575 || raw.len() < upper.data.len() { return Err(Error::Length); }
+    let mut link = 6usize;
+    let mut split = 40usize;
+    let mut protocol = p.next_header();
+    let mut rest = p.payload();
+    while let Some(e) = extension(protocol, rest)? {
+        if protocol == 44 { return Err(Error::Fragment); }
+        if protocol == 0 || protocol == 43 {
+            if raw.len() < rest.len() || raw.len() < e.rest.len() { return Err(Error::Length); }
+            link = raw.len() - rest.len();
+            split = raw.len() - e.rest.len();
+        }
+        protocol = e.next;
+        rest = e.rest;
+    }
+    let minimum = upper_size(upper)?;
+    if upper.data.len() < minimum { return Err(Error::Truncated); }
+    Ok((link, split, raw.len() - upper.data.len() + minimum))
+}
+
+/// Split only oversized source datagrams. The caller owns ID uniqueness.
+/// Pass the total IP MTU, excluding the link header.
+pub fn fragment(raw: &[u8], mtu: usize, id: u32) -> Result<Vec<Vec<u8>>, Error> {
+    let p = parse(raw)?;
+    if raw.len() <= mtu || raw.len() > 65575 { return Err(Error::Length); }
+    let v4 = p.source().is_ipv4();
+    let (link, split, need) = if v4 {
+        if id > 65535 || raw.len() < 20 { return Err(Error::Length); }
+        if raw[6] != 0 || raw[7] != 0 { return Err(Error::Fragment); }
+        if checksum(p.header()) != 0 { return Err(Error::Checksum); }
+        (0, p.header().len(), 0)
+    } else {
+        layout6(p)?
+    };
+    let Some((header, body)) = raw.split_at_checked(split) else { return Err(Error::Length); };
+    let copied = copy_options(p.options())?;
+    let mut offset = 0usize;
+    let mut packets = Vec::new();
+    if body.is_empty() { return Err(Error::Length); }
+    while offset < body.len() {
+        let mut h = Vec::new();
+        if v4 && offset > 0 {
+            let Some(base) = header.get(..20) else { return Err(Error::Length); };
+            h.extend_from_slice(base);
+            h.extend_from_slice(&copied);
+        } else {
+            h.extend_from_slice(header);
+        }
+        if h.len() > 65575 { return Err(Error::Length); }
+        let size = h.len() + if v4 { 0 } else { 8 };
+        let Some(piece) = next_piece(body.len(), offset, mtu, size) else { return Err(Error::NoSpace); };
+        if offset == 0 && (piece.len > 65535 || split > 65575 || split + piece.len < need) {
+            return Err(Error::NoSpace);
+        }
+        if offset > 65528 { return Err(Error::Length); }
+        if v4 {
+            if h.len() < 20 { return Err(Error::Length); }
+            h[4..6].copy_from_slice(&(id as u16).to_be_bytes());
+            let flags = (offset / 8) as u16 | if piece.more { 8192 } else { 0 };
+            h[6..8].copy_from_slice(&flags.to_be_bytes());
+        } else {
+            if link >= h.len() { return Err(Error::Length); }
+            let next = h[link];
+            h[link] = 44;
+            h.push(next);
+            h.push(0);
+            let flags = (offset as u16) | if piece.more { 1 } else { 0 };
+            h.extend_from_slice(&flags.to_be_bytes());
+            h.extend_from_slice(&id.to_be_bytes());
+        }
+        let end = offset + piece.len;
+        packets.push(finish(h, &body[offset..end], v4)?);
+        offset = end;
+    }
+    Ok(packets)
+}
+
+#[derive(Clone, Copy)]
+pub struct Part<'a> {
+    pub key: FlowKey,
+    pub offset: usize,
+    pub more: bool,
+    pub bytes: &'a [u8],
+    base: &'a [u8],
+    link: usize,
+    next: u8,
+}
+
+/// Extract a real fragment for the streaming slot API. Never merge an atomic
+/// IPv6 fragment with the state of another datagram bearing the same ID.
+pub fn part(p: Packet<'_>) -> Result<Part<'_>, Error> {
+    let raw = p.wire();
+    if p.source().is_ipv4() {
+        if raw.len() < 20 { return Err(Error::Truncated); }
+        if checksum(p.header()) != 0 { return Err(Error::Checksum); }
+        let flags = u16::from_be_bytes([raw[6], raw[7]]);
+        if flags == 0 || flags & 0xc000 != 0 { return Err(Error::Fragment); }
+        let id = u16::from_be_bytes([raw[4], raw[5]]) as u32;
+        let Some(key) = FlowKey::new(p.source(), p.destination(), id, p.next_header()) else { return Err(Error::Fragment); };
+        let offset = (flags & 8191) as usize * 8;
+        return Ok(Part { key, offset, more: flags & 8192 != 0, bytes: p.payload(), base: p.header(), link: 0, next: p.next_header() });
+    }
+    let upper = walk(p, 8)?;
+    if !upper.noninitial { upper_size(upper)?; }
+    let mut link = 6usize;
+    let mut protocol = p.next_header();
+    let mut rest = p.payload();
+    while let Some(e) = extension(protocol, rest)? {
+        if rest.len() > raw.len() { return Err(Error::Length); }
+        let at = raw.len() - rest.len();
+        if protocol == 44 {
+            let b = e.bytes;
+            if b.len() < 8 { return Err(Error::Truncated); }
+            let flags = u16::from_be_bytes([b[2], b[3]]);
+            if flags & 0xfff9 == 0 { return Err(Error::Fragment); }
+            let id = u32::from_be_bytes([b[4], b[5], b[6], b[7]]);
+            let Some(key) = FlowKey::new(p.source(), p.destination(), id, e.next) else { return Err(Error::Fragment); };
+            return Ok(Part { key, offset: (flags & 0xfff8) as usize, more: flags & 1 != 0, bytes: e.rest, base: &raw[..at], link, next: e.next });
+        }
+        link = at;
+        protocol = e.next;
+        rest = e.rest;
+    }
+    Err(Error::Fragment)
+}
+
+/// Single synchronous batch. For asynchronous streams use part() and an
+/// explicitly budgeted Reassembly slot with caller-supplied monotonic time.
+pub fn reassemble(batch: &[Vec<u8>]) -> Result<Vec<u8>, Error> {
+    if batch.len() > 8192 { return Err(Error::Fragment); }
+    let Some(packet) = batch.first() else { return Err(Error::Fragment); };
+    let initial = parse(packet)?;
+    let v4 = initial.source().is_ipv4();
+    let key = part(initial)?.key;
+    let Some(mut slot) = Reassembly::new(key, if v4 { 65515 } else { 65535 }, 1) else { return Err(Error::Length); };
+    let mut header = Vec::new();
+    // RFC 3168 section 5.3. ECN occupies the low two bits of the
+    // IPv4 DS field or bits 5 and 4 of the second IPv6 byte.
+    let mask = if v4 { 0x03u8 } else { 0x30u8 };
+    let mut congested = false;
+    let mut not_ect = false;
+    let mut capable = false;
+    for datagram in batch {
+        let f = part(parse(datagram)?)?;
+        match slot.insert(f.key, f.offset, f.more, f.bytes, 0) {
+            Status::Pending | Status::Complete => (),
+            _ => return Err(Error::Fragment),
+        }
+        if datagram.len() < 2 { return Err(Error::Truncated); }
+        let code = datagram[1] & mask;
+        if code == 0 { not_ect = true; } else { capable = true; }
+        if not_ect && capable { return Err(Error::Fragment); }
+        if code == mask { congested = true; }
+        if f.offset == 0 {
+            header.extend_from_slice(f.base);
+            if v4 {
+                if header.len() < 20 { return Err(Error::Truncated); }
+                header[6] = 0;
+                header[7] = 0;
+            } else {
+                if f.link >= header.len() { return Err(Error::Truncated); }
+                header[f.link] = f.next;
+            }
+        }
+    }
+    let Some(body) = slot.payload() else { return Err(Error::Fragment); };
+    if header.len() < 2 { return Err(Error::Truncated); }
+    if congested { header[1] |= mask; }
+    finish(header, body, v4)
+}

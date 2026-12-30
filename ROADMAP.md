@@ -1,14 +1,19 @@
 # Roadmap
 
-| Stage | Planned result | Acceptance criterion |
+| Stage | Delivery | Evidence |
 |---|---|---|
-| Address library | Dual-stack prefixes, reference LPM and exact aggregation | Checked contracts, differential and fuzz tests, external consumer and paired measurements |
-| Packet codecs | Borrowed IPv4 and IPv6 views, lengths, options, version checks and serialization | Parse and emit round trips for valid packets, explicit truncation errors, bounds proofs |
-| Forwarding primitives | IPv4 checksum and incremental update, TTL and Hop Limit | Equivalence to full checksum computation, no underflow, defined expiry result |
-| IPv6 extension headers | Bounded chain walker and per-header views | Progress and bounds proofs, unknown-header handling and malformed corpus |
-| Fragmentation and reassembly | Explicit resource budgets, overlap policy, expiry and flow keys | No cross-flow mixing, conservation of accepted bytes and deterministic cleanup |
-| Radix trie | Optimized immutable lookup for IPv4 and IPv6 | AnTT equivalence to the reference index including misses, duplicates and mapped inputs, identical million-entry benchmark datasets |
+| Dual-stack address and prefix library | [0.1.0](https://github.com/glebvmx/rattler-ip/releases/tag/v0.1.0) | [Reference search and exact cover](PROOFS.md) |
+| IPv4 and IPv6 codecs | 0.2.0 | [Borrowed views and emit contracts](packet/src/lib.rt), [Go tests](oracle/packets_test.go) |
+| IPv4 checksum, incremental changes, TTL and Hop Limit | 0.2.0 | [AnTT equivalence and expiry](forward/README.md) |
+| IPv6 extensions | 0.2.0 | [Checked loop measures](packet/proofs/Invariants.antt), bounded traversal, malformed inputs |
+| Fragmentation and reassembly | 0.2.0 | [Checked per-flow slot](fragments/README.md), [wire tests](oracle/fragment_test.go) |
+| Immutable binary radix trie | 0.2.0 | [Equivalence proof](radix/README.md), [paired results](benchmarks/results/summary.csv) |
 
-Before adopting a new backend, publish separate release measurements with
-the same inputs and compiler profile. Live adapters and routing-policy
-changes require reviews in the consuming projects.
+## Further work
+
+- Prove field-by-field header construction and whole-batch reassembly.
+- Extend transport-aware first-fragment checks beyond TCP, UDP and ICMPv6.
+- Measure index construction cost and evaluate compressed nodes against
+  the same reference and datasets.
+
+Live changes in consumers require a separate task for each project.

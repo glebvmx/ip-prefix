@@ -33,3 +33,19 @@ without a terminator. Boolean results use one byte, `00` or `01`.
 
 For example, operation 10 with `192.0.2.1` sends
 `0a 00 00 00 04 c0 00 02 01` and receives `00 00 00 00 05 04 c0 00 02 01`.
+
+## Packet and radix operations in 0.2
+
+Integers below are unsigned and big-endian. Rejections have status 1.
+
+| Op | Request | Success |
+|---|---|---|
+| 11 | Same as 9 | Radix index and original prefix, or just `ffffffff` for no match |
+| 12 | Bytes | Internet checksum, 16 bits |
+| 13 | Checksum, old and new words, 16 bits each | Updated checksum, 16 bits |
+| 14 | Complete IP datagram | Source and destination addresses, hops, next protocol, base header size (three bytes), datagram emitted from the parsed view |
+| 15 | Complete IP datagram | Forwarded datagram |
+| 16 | IPv6 datagram | Terminal protocol and extension count (one byte each), remaining data, budget of eight headers |
+| 17 | Source and destination, hops, protocol, option size (one byte each), options and payload | Constructed datagram |
+| 18 | MTU (16 bits), ID (32 bits) and oversized datagram | Fragments, each prefixed by a 32-bit size |
+| 19 | Sized fragments from op 18, any order | Reassembled datagram |
