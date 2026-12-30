@@ -1,0 +1,33 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌%◌, ◌≤◌, bit_and
+from native.List use length, take, drop, get_elem?
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌
+from std.Option use some
+from Rattle.rattler_datagram.specs.Wire use Bytes
+
+-- The copy flag is the high bit of the type. Preserve whole TLVs in
+-- their original order. NOP consumes a byte. EOL stops the scan.
+abbrev pub retain : Bytes → ℕ → Bytes → Bytes
+retain prefix tag tlv = cond (eqb (bit_and tag 128) 0) prefix (prefix ++ tlv)
+
+pub data Selected (original : Bytes) : Bytes → Bytes → Type 0 where
+  fresh : Selected original original []
+  nop : {rest prefix : Bytes} → Selected original (1 ∷ rest) prefix
+        → Selected original rest prefix
+  tlv : {rest prefix : Bytes} (tag n : ℕ)
+        → Selected original (tag ∷ rest) prefix
+        → (tag ≡ 0 → ⊥) → (tag ≡ 1 → ⊥)
+        → get_elem? rest 0 ≡ some n → 2 ≤ n → n ≤ length (tag ∷ rest)
+        → Selected original (drop n (tag ∷ rest)) (retain prefix tag (take n (tag ∷ rest)))
+
+abbrev pub pad : Bytes → Bytes
+pad xs = cond (eqb (length xs % 4) 1) (xs ++ [ 0, 0, 0 ])
+        (cond (eqb (length xs % 4) 2) (xs ++ [ 0, 0 ])
+        (cond (eqb (length xs % 4) 3) (xs ++ [ 0 ]) xs))
+
+pub data Copied (original : Bytes) : Bytes → Type 0 where
+  all : {prefix : Bytes} → Selected original [] prefix → Copied original (pad prefix)
+  eol : {rest prefix : Bytes} → Selected original (0 ∷ rest) prefix → Copied original (pad prefix)

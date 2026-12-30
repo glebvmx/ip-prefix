@@ -50,9 +50,9 @@ The verifier requires all six executable verdicts to match their corresponding
 binaries byte for byte, checks the artifact hashes, runs the consumer
 and the full Go suite, then runs three differential fuzzers for 30 seconds each.
 The fuzzer limits minimization of each new input to one second.
-A positive control, two false statements and mutations of IPv6 Hop Limit
-and ECN propagation exercise proof
-rejection. See [PROOFS.md](../PROOFS.md) for the precise claims.
+A positive control and six negative controls exercise proof rejection.
+The mutations cover Hop Limit serialization, ECN propagation, refusal of
+a two-fragment batch and premature rejection of an IPv4 packet at TTL 2. See [PROOFS.md](../PROOFS.md) for the precise claims.
 
 For changes to verifier inputs, inspect the diff of `ci/inputs` against
 [inputs.sha256](stand/inputs.sha256). Update the manifest for the reviewed
@@ -66,7 +66,7 @@ commit once with `ci/package "$COMMIT" "$NEW_DELIVERY_DIR"`. Preserve the
 resulting digest separately. Verify that exact file in a new Bazel module.
 
 ```bash
-ci/consumer "$NEW_DELIVERY_DIR/rattler_ip-0.3.0.tar.gz" "$RELEASE_SHA256" "$NEW_WORKSPACE"
+ci/consumer "$NEW_DELIVERY_DIR/rattler_ip-0.4.0.tar.gz" "$RELEASE_SHA256" "$NEW_WORKSPACE"
 ```
 
 Use absolute paths. This checks the archive's identity, external module

@@ -3,7 +3,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod Send ⦃this_target : ThisTarget⦄ where
 use Rattle.rattler_datagram.crate.needs as goals
 from Rattle.rattler_datagram.specs.Send use begin, append
-from native.List use take-append-drop, length-drop, length-take_of_le, take
+from native.List use take-append-drop, length-drop, length-take_of_le, take, take_left
 
 pub fragment-loop-offset-init {𝓁} : goals.fragment-loop-offset-init-goal {𝓁}
 fragment-loop-offset-init h = (grind_qf, rw h.new-packets.ensures.value begin)
@@ -31,5 +31,9 @@ fragment-returns-clause-split h frames success =
       header = input.0.now; body = input.1.now; copied = h.in_ok-copied.field-0;
       v4 = h.is_ipv4-v4.result; link = h.if-v4.value-field-0;
       partition = grind_qf (take-append-drop h.if-v4.value-field-1 h.args.raw.now);
+      copying = λ v4. grind (h.copy_options-copied.ensures.selection h.in_ok-copied.field-0 h.in_ok-copied.is,
+          take_left h.in_ok-p.field-0.header.now h.in_ok-p.field-0.payload.now);
+      width = grind_qf;
+      assigned = grind;
       nonempty = grind_qf; complete = grind_qf
     }

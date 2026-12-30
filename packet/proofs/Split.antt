@@ -2,7 +2,7 @@
 from RattleGenerated.Prelude use ThisTarget
 mod Split ⦃this_target : ThisTarget⦄ where
 use Rattle.rattler_packet.crate.needs as goals
-from native.List use take-append-drop, length-drop
+from native.List use take-append-drop, length-drop, get_or-append, get_elem?-eq-get_or
 from std.Logic use inl, inr
 from Rattle.rattler_packet.specs.Options use skip
 from Prim.Native.Nat use ◌-◌
@@ -18,6 +18,14 @@ parse-returns-clause-bytes h p ok =
 pub extension-returns-clause-bytes {𝓁} : goals.extension-returns-clause-bytes-goal {𝓁}
 extension-returns-clause-bytes h e ok =
     grind_qf (take-append-drop h.match-kind.size h.args.data.now)
+
+pub walk-returns-then-len-ne0-clause-accepts {𝓁} : goals.walk-returns-then-len-ne0-clause-accepts-goal {𝓁}
+walk-returns-then-len-ne0-clause-accepts h e bad ready =
+    let ext = h.in-Some.field-0 in
+    let hdr = ext.bytes.now in
+    grind (h.loop-protocol.invariant.1 ready,
+           get_or-append hdr ext.rest.now 0 2 grind_qf, get_or-append hdr ext.rest.now 0 3 grind_qf,
+           get_elem?-eq-get_or hdr 0 {n = 2} grind_qf, get_elem?-eq-get_or hdr 0 {n = 3} grind_qf)
 
 pub ipv4_options-returns-else-get {𝓁} : goals.ipv4_options-returns-else-get-goal {𝓁}
 ipv4_options-returns-else-get h =

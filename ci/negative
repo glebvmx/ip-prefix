@@ -50,14 +50,15 @@ echo 'rejected false IPv6 /65 boundary'
 # Keep the specifications, proof files and dependencies unchanged. Only
 # replace the indicated expression in a separate copy of the implementation.
 mutate() {
-    local pkg=$1 from=$2 to=$3 goal=$4
-    local src="$fixture/$pkg/src/lib.rt" log=".work/false-$pkg.log"
-    mkdir "$fixture/$pkg"
-    cp -R "$pkg"/{BUILD.bazel,src,specs,proofs} "$fixture/$pkg/"
+    local pkg=$1 from=$2 to=$3 goal=$4 name=${5:-$1}
+    local dir="$fixture/$name" log=".work/false-$name.log"
+    mkdir "$dir"
+    cp -R "$pkg"/{BUILD.bazel,src,specs,proofs} "$dir/"
+    local src="$dir/src/lib.rt"
     test "$(grep -Fc "$from" "$src")" = 1
     sed -i "s|$from|$to|" "$src"
     grep -Fq "$to" "$src"
-    reject "$log" "//$fixture/$pkg:rattler_$pkg"
+    reject "$log" "//$dir:rattler_$pkg"
     if [[ $(grep -c '^    goal ' "$log") != 1 ]] ||
         ! grep -Fxq "      from Rattle.rattler_$pkg.crate.needs use $goal" "$log"; then
         echo "expected only $goal in $log" >&2
@@ -69,3 +70,9 @@ mutate packet 'proto, hops' 'proto, 0' 'build-returns-clause-bytes-goal'
 echo 'rejected incorrect IPv6 Hop Limit serialization'
 mutate datagram 'code == mask(v4)' 'code != mask(v4)' 'impl-Metadata-observe-returns-clause-update-goal'
 echo 'rejected incorrect ECN propagation during reassembly'
+mutate datagram 'len() > 8192' 'len() > 1' \
+    'reassemble-returns-then-len-gt1-clause-delivered-goal' delivery
+echo 'rejected refusal to reassemble a valid two-fragment batch'
+mutate packet 'let check = u16' 'if hops == 1 { return Err(Error::ChainLimit); } let check = u16' \
+    'forward-returns-then-hops-eq1-clause-accepts-goal' forward
+echo 'rejected refusal to forward a valid IPv4 packet with TTL 2'

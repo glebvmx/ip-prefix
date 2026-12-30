@@ -1,0 +1,145 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌%◌, ◌≤◌, ◌<◌, bit_and, ◌*◌
+from std.List use List, [], ◌∷◌, ◌++◌, Permᴰ
+use std.List.Permᴰ
+from std.Bool use Bool, true, false
+from std.Path use ap, sym, refl, ◌∙◌, ◌≡◌
+from native.List use
+    length, length-append, take, drop, length-take_of_le, length-drop, get_or, get_or-take, get_or-drop
+from Rattle.rattler_datagram.specs.Wire use Bytes, Fragment, wire, fragment_header, restore, byte, mask
+from Rattle.rattler_datagram.specs.Send use Cuts, append, begin, Split, template
+from Rattle.rattler_datagram.specs.Batch use Placed
+from Rattle.rattler_datagram.specs.Read use desc, Readable
+from Rattle.rattler_datagram.specs.Delivery use
+    Plan, Frame, Inputs, Fits, family, code, Deliverable, ordered
+from Rattle.rattler_datagram.specs.Offsets use Shape, exact_spans, read_exact
+from Rattle.rattler_datagram.specs.Order use ordered_partition
+from Rattle.rattler_datagram.specs.Flow use source_key, flow
+
+abbrev pub Supported : Bool → List Bytes → Type 0
+Supported v4 [] = Unit {0}
+Supported v4 (x ∷ xs) = Readable v4 x × Supported v4 xs
+
+split_support : (v4 : Bool) (xs : List Bytes) (x : Bytes)
+    → Supported v4 (xs ++ [ x ]) → Supported v4 xs × Readable v4 x
+split_support v4 [] x good = (tt, good.0)
+split_support v4 (y ∷ ys) x good =
+    let tail = split_support v4 ys x good.1 in
+    ((good.0, tail.0), tail.1)
+
+add_frame : (p : Plan) (xs : List Bytes) (x : Bytes) → Inputs p xs → Frame p x → Inputs p (xs ++ [ x ])
+add_frame p [] x _ last = (last, tt)
+add_frame p (y ∷ ys) x prior last = (prior.0, add_frame p ys x prior.1 last)
+
+-- The first sender frame is always the offset-zero frame. On receive
+-- this header must be selected even if that frame is delivered last.
+abbrev pub head : Bool → List Bytes → Bytes
+head v4 frames = restore v4 (desc v4 (get_or frames 0 []))
+
+zero : {h body copied : Bytes} {v4 : Bool} {link mtu id off : ℕ} {frames : List Bytes}
+    → Cuts h body copied v4 link mtu id off frames → off ≡ 0 → frames ≡ []
+zero begin _ = refl
+zero (append _ _ _ _ positive _ _ _ _ _ _ _) small = absurd (omega only (positive, small))
+
+first : (v4 : Bool) (frames : List Bytes) (x : Bytes) (off : ℕ) (hdr : Bytes)
+    → (off ≡ 0 → frames ≡ []) → (frames ≡ [] → off ≡ 0)
+    → head v4 (frames ++ [ x ]) ≡ hdr
+    → ((0 < off → head v4 frames ≡ hdr) × (off ≡ 0 → restore v4 (desc v4 x) ≡ hdr))
+first v4 [] x off hdr _ start eq = ((λ pos. absurd (omega only (pos, start refl))), λ _. eq)
+first v4 (y ∷ ys) x off hdr nil _ eq =
+    ((λ _. eq), λ atzero. absurd (grind_qf (nil atzero)))
+
+no_frames : {h body copied : Bytes} {v4 : Bool} {link mtu id off : ℕ} {frames : List Bytes}
+    → Cuts h body copied v4 link mtu id off frames → frames ≡ [] → off ≡ 0
+no_frames begin _ = refl
+no_frames (append {frames = frames} n more x prior _ _ _ _ _ _ _ _) empty =
+    absurd (bad frames x empty)
+    where
+      bad : (xs : List Bytes) (x : Bytes) → xs ++ [ x ] ≡ [] → ⊥
+      bad [] x eq = grind_qf
+      bad (y ∷ ys) x eq = grind_qf
+
+placed : (f : Fragment) (body : Bytes) (off n : ℕ)
+    → off + n ≤ length body → f.offset ≡ off → f.bytes ≡ drop off (take (off + n) body) → Placed f body
+placed f body off n fits offset bytes =
+    let size : length f.bytes ≡ n = omega only (ap length bytes, length-take_of_le (off + n) body fits,
+            length-drop off (take (off + n) body)) in
+    (omega only (size, offset, fits), λ j lt.
+        rw (offset, bytes) (sym (get_or-drop off (take (off + n) body) j 0
+             ∙ get_or-take (off + n) body (off + j) 0 (omega only (lt, size)))))
+
+same_length : {old new : List Bytes} → Permᴰ old new → length new ≡ length old
+same_length Permᴰ.nil = refl
+same_length (Permᴰ.cons _ rest) = ap suc (same_length rest)
+same_length (Permᴰ.swap _ _) = refl
+same_length (Permᴰ.trans a b) = same_length b ∙ same_length a
+
+gather : {h body copied : Bytes} {v4 : Bool} {link mtu id off : ℕ} {frames : List Bytes}
+    → Cuts h body copied v4 link mtu id off frames → (p : Plan)
+    → Shape v4 h copied link → id < 4294967296 → (v4 ≡ true → id < 65536)
+    → length body ≤ 65535 → family p ≡ v4 → p.key ≡ source_key v4 h id
+    → p.body ≡ body → p.ecn ≡ code v4 h → (0 < off → head v4 frames ≡ p.header)
+    → Supported v4 frames → Inputs p frames
+gather begin _ _ _ _ _ _ _ _ _ _ _ = tt
+gather {h = h} {body = body} {copied = copied} {v4 = v4} {link = link} {id = id}
+    (append {off = off} {frames = frames} n more x prior positive aligned fits _ _ _ _ emitted)
+    p shape width small limit version key same_body initial head_matches good =
+    let payload = drop off (take (off + n) body) in
+    let support = split_support v4 frames x good in
+    let athead = first v4 frames x off p.header (zero prior) (no_frames prior)
+          (head_matches (omega only positive)) in
+    let pre = gather prior p shape width small limit version key same_body initial athead.0 support.0 in
+    let decoded = read_exact h copied payload v4 link id off more shape aligned
+          (omega only (limit, positive, fits)) in
+    let keyed = flow v4 h copied payload link id off more shape width small in
+    let position : (desc v4 x).offset ≡ off = grind only (emitted, decoded.0) in
+    let values : (desc v4 x).bytes ≡ payload = rw emitted decoded.1 in
+    let part : Frame p x = record {
+        valid = rw version support.1;
+        owner = rw (version, emitted) (keyed.0 ∙ sym key);
+        content = rw (version, same_body) (placed (desc v4 x) body off n fits position values);
+        ecn = rw (version, emitted) (ap (λ y. bit_and y (mask v4)) keyed.1 ∙ sym initial);
+        header = rw version (λ eq. athead.1 (sym position ∙ eq))
+    } in
+    add_frame p frames x pre part
+
+abbrev pub plan : Bool → Bytes → Bytes → ℕ → List Bytes → Plan
+plan v4 h body id frames = record {
+    key = source_key v4 h id; header = head v4 frames; body = body; ecn = code v4 h
+}
+
+version_of : (v4 : Bool) (h body : Bytes) (id : ℕ) (frames : List Bytes)
+    → family (plan v4 h body id frames) ≡ v4
+version_of true _ _ _ _ = refl
+version_of false _ _ _ _ = refl
+
+-- Every start is an eight-byte boundary. Only the last frame can
+-- contribute fewer than eight bytes, so the batch bound follows too.
+extent : {h body copied : Bytes} {v4 : Bool} {link mtu id off : ℕ} {frames : List Bytes}
+    → Cuts h body copied v4 link mtu id off frames → 8 * length frames ≤ off + 7
+extent begin = omega
+extent (append {frames = frames} n more x prior positive aligned _ _ _ _ _ _) =
+    omega only (extent prior, length-append frames [ x ], positive, aligned)
+
+body_limit : (v4 : Bool) (n size : ℕ) → Fits v4 n size → size ≤ 65535
+body_limit true n size fits = omega only ((fits.0 refl).3)
+body_limit false n size fits = omega only ((fits.1 refl).0, (fits.1 refl).1)
+
+-- The result is the exact precondition of reassemble.delivered.
+pub transit : {xs : Bytes} {mtu id : ℕ} {frames arrivals : List Bytes}
+    (s : Split xs mtu id frames) → Shape s.v4 s.header s.copied s.link
+    → Supported s.v4 frames → Fits s.v4 (length (head s.v4 frames)) (length s.body)
+    → Permᴰ frames arrivals → Deliverable (plan s.v4 s.header s.body id frames) arrivals
+transit {id = id} {frames = frames} s shape good fits order =
+    let p = plan s.v4 s.header s.body id frames in
+    let ver = version_of s.v4 s.header s.body id frames in
+    let limit = body_limit s.v4 (length p.header) (length s.body) fits in
+    let sent = gather s.complete p shape s.width (λ v. omega only (s.assigned v))
+         limit ver refl refl refl (λ _. refl) good in
+    record {
+        bound = omega only (extent s.complete, limit, same_length order);
+        positive = s.nonempty;
+        fits = rw ver fits;
+        inputs = ordered p order sent;
+        cover = rw ver (ordered_partition s.complete (exact_spans s.complete limit shape) ∣ order ∣₁)
+    }

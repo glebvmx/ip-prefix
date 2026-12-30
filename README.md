@@ -49,18 +49,19 @@ Read the [scope and assumptions](PROOFS.md) and [artifact hashes](ci/stand/proof
 With Go 1.27.5 run `ci/public`. For Rattler, the independent Go differential
 suite and fuzzing, follow [stand verification](ci/README.md).
 
-## Packets and indexed routes in 0.3.0
+## Packets and indexed routes in 0.4.0
 
-AnTT checks [each field written by the builder](packet/README.md),
-including the IPv4 checksum, and the parsed result. For every successful
-[batch reassembly](datagram/README.md), each output payload byte has
-exactly one input fragment as its source. The final header preserves
-the offset-zero template with the specified length, ECN and fragment
-field updates. Whether an arbitrary sequence of packets will be accepted
-is a separate question covered by tests.
+AnTT checks [header construction and forwarding](packet/README.md).
+A successful hop decrements TTL or Hop Limit and leaves all other bytes
+intact except the IPv4 checksum. The incremental update matches a full
+recalculation including options. Failure leaves the entire packet intact.
 
-IPv6 first-fragment checks now include UDP-Lite, SCTP and DCCP.
-The streaming slot exposes a constant-time `ready()` predicate.
+For every successful [batch assembly](datagram/README.md), each payload
+byte comes from exactly one input fragment. The new [delivery theorem](datagram/README.md#when-delivery-is-guaranteed)
+also guarantees success in any arrival order under explicit framing and
+size conditions. IPv4 covers copied options and the caller's ID. IPv6
+covers a Fragment directly after the base header with an opaque terminal
+protocol. Longer chains and transport-specific checks have wire tests.
 
 The [packet paths](examples/src/main.rt) build IPv4 and IPv6 datagrams,
 fragment at the source, look up each destination, forward one hop and
@@ -81,7 +82,9 @@ rose from 23,148 to 78,316 KiB for IPv4 and from 39,676 to 90,092 KiB for IPv6.
 A [separate construction study](benchmarks/construction/README.md)
 on the same million-row fixtures measured 2.17–2.25 s for Rattler.
 The experimental Go model projects a 2.57–2.59% space saving from node
-packing. The library retains the verified index.
+packing. In [paired Go measurements](benchmarks/latency/README.md),
+packing slowed lookup in 255 of 256 pairs. The library retains the
+verified index.
 
 [Method and Go comparison](benchmarks/README.md) · [Results](benchmarks/results/summary.csv)
 · [Roadmap](ROADMAP.md) · [Apache License 2.0](LICENSE) · [Notices](NOTICE)

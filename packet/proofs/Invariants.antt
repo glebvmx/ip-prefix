@@ -5,6 +5,7 @@ from Rattle.rattler_packet.crate.given use ipv4_options-given, validate_tlvs-giv
 from Prim.Native.Nat use ◌≤◌
 from native.List use length
 from Rattle.rattler_packet.specs.Options use options, padding
+from Rattle.rattler_packet.specs use Walking
 from std.Path use ◌≡◌
 
 abbrev pub ipv4_options {𝓁} : ipv4_options-given {𝓁, _}
@@ -23,6 +24,7 @@ validate_tlvs = record {
 
 abbrev pub walk {𝓁} : walk-given {𝓁, _}
 walk = record {
-    loop-protocol = λ now. now.count ≤ now.limit;
+    loop-protocol = λ now. Walking now.packet.src now.packet.next now.packet.payload.now
+        now.limit now.protocol now.data.now now.count now.fragmented;
     loop-protocol-measure = λ now. length now.data;
 }

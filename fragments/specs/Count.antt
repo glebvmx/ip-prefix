@@ -4,7 +4,7 @@ from Rattle.rattler_fragments.specs.Store use
     Covered, Filled, Occupied, Vacant, mark, ones, zeros
 from native.List use
     length, take, drop, get_or, get_or-drop, get_or-take, take-append-drop,
-    length-drop, length-replicate, length-take_of_le, replicate
+    length-drop, length-replicate, length-take, length-take_of_le, replicate
 from std.Bool use Bool, true, false, false≢true, true≢false
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Logic use inl, inr, ◌↔◌
@@ -116,3 +116,9 @@ gapless xs end fits below =
      λ filled. sym same ∙ all_count front (λ i inside.
        let fit : i < end = omega only (len, inside) in
        get_or-take end xs i false fit ∙ filled i fit) ∙ len)
+
+-- Even a partially filled prefix can contain at most one mark per byte.
+pub population_bound : (xs : List Bool) (n : ℕ) → Below xs n → population xs ≤ n
+population_bound xs n below =
+    omega only (cut xs n, count_le (take n xs), length-take n xs,
+                vacant_count (drop n xs) (tail_clear xs n below))

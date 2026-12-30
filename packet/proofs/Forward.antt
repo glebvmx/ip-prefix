@@ -1,0 +1,97 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌/◌, ◌%◌, ◌-◌
+from std.Path use ◌≡◌
+from std.List use [], ◌∷◌
+from std.Bool use Bool, true, not
+from native.List use length, get_or, set, take, length-set, get_or-set-ne, get_or-set_same
+from Rattle.rattler_forward.specs use raw, part, checked, swap, word
+from Rattle.rattler_packet.specs use Octets, updated_check, write4, Recomputed, ihl
+
+abbrev position : Bool → ℕ → Bool
+position high zero = high
+position high (suc i) = position (not high) i
+
+-- Each write changes the unbounded header sum by the corresponding
+-- weighted byte difference. No assumption on payload or option content.
+change : (high : Bool) (xs : Octets) (n i byte : ℕ)
+    → i < n → n ≤ length xs
+    → raw high (take n (set xs i byte)) + part (position high i) (get_or xs i 0)
+      ≡ raw high (take n xs) + part (position high i) byte
+change _ [] _ _ _ inside fits = absurd omega
+change _ (_ ∷ _) zero _ _ inside fits = absurd omega
+change high (x ∷ xs) (suc n) zero b inside fits = omega
+change high (x ∷ xs) (suc n) (suc i) b inside fits =
+    omega only (change (not high) xs n i b omega omega)
+
+-- Both encodings of one's-complement zero are allowed on receipt.
+-- Forwarding a live TTL leaves a positive sum even with checksum zeroed.
+received : (sum blank prior old new : ℕ)
+    → checked sum ≡ 0 → sum ≡ blank + prior + 256 → 0 < blank
+    → prior ≤ 65535 → old ≤ 65535 → old ≡ new + 256
+    → swap prior old new ≡ checked blank
+received sum blank prior old new valid diff live check_bound old_bound step = omega
+
+abbrev prior_check : Octets → ℕ
+prior_check xs = word (get_or xs 10 0) (get_or xs 11 0)
+
+-- The TTL decrement subtracts 256. The other changed word is the
+-- checksum itself. The protocol and all other bytes are unchanged.
+balance : (xs : Octets) (n c : ℕ)
+    → 12 ≤ n → n ≤ length xs → 1 < get_or xs 8 0 → c ≤ 65535
+    → raw true (take n (write4 xs c)) + prior_check xs + 256 ≡ raw true (take n xs) + c
+balance xs n c header fits live bound =
+    let ttl = get_or xs 8 0 - 1 in
+    let hi = c / 256 % 256 in
+    let lo = c % 256 in
+    let a = set xs 8 ttl in
+    let b = set a 10 hi in
+    let len1 = length-set xs 8 ttl in
+    let len2 = length-set a 10 hi in
+    let ttl_sum = change true xs n 8 ttl omega fits in
+    let hi_sum = change true a n 10 hi omega (omega only (fits, len1)) in
+    let lo_sum = change true b n 11 lo omega (omega only (fits, len1, len2)) in
+    omega only (ttl_sum, hi_sum, lo_sum, live, bound,
+        get_or-set-ne xs 8 10 ttl 0 omega, get_or-set-ne xs 8 11 ttl 0 omega,
+        get_or-set-ne a 10 11 hi 0 omega)
+
+pub recomputed : (xs : Octets) (n : ℕ)
+    → 12 ≤ n → n ≤ length xs → 1 < get_or xs 8 0
+    → word (get_or xs 8 0) (get_or xs 9 0) ≤ 65535 → prior_check xs ≤ 65535
+    → checked (raw true (take n xs)) ≡ 0
+    → (updated_check xs ≡ checked (raw true (take n (write4 xs 0))))
+    × (checked (raw true (take n (write4 xs (updated_check xs)))) ≡ 0)
+recomputed xs n header fits live old_bound check_bound valid =
+    let blank = raw true (take n (write4 xs 0)) in
+    let prior = prior_check xs in
+    let prev = raw true (take n xs) in
+    let old = word (get_or xs 8 0) (get_or xs 9 0) in
+    let new = word (get_or xs 8 0 - 1) (get_or xs 9 0) in
+    let diff = balance xs n 0 header fits live omega in
+    let clear = write4 xs 0 in
+    let ttl = get_or xs 8 0 - 1 in
+    let a = set xs 8 ttl in
+    let b = set a 10 0 in
+    let len : n ≤ length clear =
+        omega only (fits, length-set xs 8 ttl, length-set a 10 0, length-set b 11 0) in
+    let positive : 0 < blank =
+        omega only (change true clear n 8 0 omega len, live, get_or-set-ne b 11 8 0 0 omega,
+                    get_or-set-ne a 10 8 0 0 omega, get_or-set_same xs 8 ttl 0 omega) in
+    let equal = received prev blank prior old new valid (omega only diff) positive
+                         check_bound old_bound (omega only live) in
+    let final = balance xs n (updated_check xs) header fits live omega in
+    (equal, omega only (equal, diff, final, positive))
+
+pub verifies : (xs ys : Octets)
+    → 12 ≤ ihl xs → ihl xs ≤ length xs → 1 < get_or xs 8 0
+    → word (get_or xs 8 0) (get_or xs 9 0) ≤ 65535 → prior_check xs ≤ 65535
+    → checked (raw true (take (ihl xs) xs)) ≡ 0
+    → ys ≡ write4 xs (updated_check xs) → Recomputed xs ys
+verifies xs ys header fits live old_bound check_bound valid wrote =
+    let ttl = get_or xs 8 0 - 1 in
+    let hi = updated_check xs / 256 % 256 in
+    let lo = updated_check xs % 256 in
+    let a = set xs 8 ttl in
+    let b = set a 10 hi in
+    let eq = recomputed xs (ihl xs) header fits live old_bound check_bound valid in
+    grind_qf (eq, get_or-set-ne xs 8 0 ttl 0 omega,
+              get_or-set-ne a 10 0 hi 0 omega, get_or-set-ne b 11 0 lo 0 omega)

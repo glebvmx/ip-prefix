@@ -1,0 +1,178 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌
+from std.Bool use true, false
+from std.List use [], ◌∷◌, ◌++◌, Permᴰ
+use std.List.Permᴰ
+from std.Logic use inl, inr
+from native.List use get_or-take, get_or-drop
+from Rattle.rattler_fragments.specs use piece, Partition
+from Rattle.rattler_datagram.specs use
+    Bytes, byte, Read6, Plan, Frame, Deliverable, key4, key6, desc, restore, expected
+from Rattle.rattler_datagram.specs.Send use Split, append, begin
+from Rattle.rattler_datagram.specs.Options use all, fresh
+from Rattle.rattler_datagram.specs.Transit use transit
+
+-- The same nine payload bytes arrive in two pieces for both families.
+abbrev body : Bytes
+body = [ 1, 2, 3, 4, 5, 6, 7, 8, 9 ]
+
+cover : Partition 9 [ piece 0 8 true, piece 8 1 false ]
+cover = ((grind_qf, (grind_qf, tt)), λ i lt. grind_qf)
+
+backwards : Partition 9 [ piece 8 1 false, piece 0 8 true ]
+backwards = ((grind_qf, (grind_qf, tt)), λ i lt. grind_qf)
+
+first : (j : ℕ) → j < 8 → byte body (0 + j) ≡ byte [ 1, 2, 3, 4, 5, 6, 7, 8 ] j
+first j lt = ap (byte body) {y = j} omega ∙ sym (get_or-take 8 body j 0 lt)
+
+last : (j : ℕ) → j < 1 → byte body (8 + j) ≡ byte [ 9 ] j
+last j _ = sym (get_or-drop 8 body j 0)
+
+-- 192.0.2.1 to 198.51.100.9, ID 0x1234, protocol 253.
+abbrev pub a4 : Bytes
+a4 = [ 69, 0, 0, 28, 18, 52, 32, 0, 64, 253, 91, 115, 192, 0, 2, 1, 198, 51, 100, 9,
+       1, 2, 3, 4, 5, 6, 7, 8 ]
+
+abbrev pub b4 : Bytes
+b4 = [ 69, 0, 0, 21, 18, 52, 0, 1, 64, 253, 123, 121, 192, 0, 2, 1, 198, 51, 100, 9, 9 ]
+
+abbrev pub plan4 : Plan
+plan4 = record { key = key4 a4; header = restore true (desc true a4); body = body; ecn = 0 }
+
+frame4a : Frame plan4 a4
+frame4a = record {
+    valid = ((omega, omega, refl, omega, omega, refl, (refl, refl), refl), refl, grind_qf, refl);
+    owner = refl; content = (omega, first); ecn = refl; header = λ _. refl
+}
+
+frame4b : Frame plan4 b4
+frame4b = record {
+    valid = ((omega, omega, refl, omega, omega, refl, (refl, refl), refl), refl, grind_qf, refl);
+    owner = refl; content = (omega, last); ecn = refl; header = grind_qf
+}
+
+pub ipv4 : Deliverable plan4 [ a4, b4 ]
+ipv4 = record {
+    bound = omega; positive = omega; fits = grind_qf;
+    inputs = (frame4a, (frame4b, tt)); cover = cover
+}
+
+pub reversed4 : Deliverable plan4 [ b4, a4 ]
+reversed4 = record {
+    bound = ipv4.bound; positive = ipv4.positive; fits = ipv4.fits;
+    inputs = (frame4b, (frame4a, tt)); cover = backwards
+}
+
+pub output4 : expected plan4 ≡
+    [ 69, 0, 0, 29, 18, 52, 0, 0, 64, 253, 123, 114, 192, 0, 2, 1, 198, 51, 100, 9,
+      1, 2, 3, 4, 5, 6, 7, 8, 9 ]
+output4 = refl
+
+-- 2001:db8::1 to 2001:db8::2. The Fragment header carries ID 0x12345678
+-- and Next Header 253. Reassembly restores protocol 253 at byte six.
+abbrev endpoints : Bytes
+endpoints = [ 32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+              32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2 ]
+
+abbrev pub a6 : Bytes
+a6 = [ 96, 0, 0, 0, 0, 16, 44, 64 ] ++ endpoints
+    ++ [ 253, 0, 0, 1, 18, 52, 86, 120, 1, 2, 3, 4, 5, 6, 7, 8 ]
+
+abbrev pub b6 : Bytes
+b6 = [ 96, 0, 0, 0, 0, 9, 44, 64 ] ++ endpoints
+    ++ [ 253, 0, 0, 8, 18, 52, 86, 120, 9 ]
+
+abbrev pub plan6 : Plan
+plan6 = record { key = key6 a6; header = restore false (desc false a6); body = body; ecn = 0 }
+
+frame6a : Frame plan6 a6
+frame6a = record {
+    valid = ((omega, omega, refl, refl, (refl, refl)), refl,
+        (refl, inr (refl, omega, omega, grind_qf, inr (omega, refl))), grind_qf, grind_qf);
+    owner = refl; content = (omega, first); ecn = refl; header = λ _. refl
+}
+
+frame6b : Frame plan6 b6
+frame6b = record {
+    valid = ((omega, omega, refl, refl, (refl, refl)), refl,
+        (refl, inr (refl, omega, omega, grind_qf, inl refl)), grind_qf, grind_qf);
+    owner = refl; content = (omega, last); ecn = refl; header = grind_qf
+}
+
+pub ipv6 : Deliverable plan6 [ a6, b6 ]
+ipv6 = record {
+    bound = omega; positive = omega; fits = grind_qf;
+    inputs = (frame6a, (frame6b, tt)); cover = cover
+}
+
+pub reversed6 : Deliverable plan6 [ b6, a6 ]
+reversed6 = record {
+    bound = ipv6.bound; positive = ipv6.positive; fits = ipv6.fits;
+    inputs = (frame6b, (frame6a, tt)); cover = backwards
+}
+
+pub output6 : expected plan6 ≡
+    [ 96, 0, 0, 0, 0, 9, 253, 64 ] ++ endpoints ++ [ 1, 2, 3, 4, 5, 6, 7, 8, 9 ]
+output6 = refl
+
+-- Exercise the complete hypotheses of transit, with a fresh IPv4 ID.
+-- These are witnesses of Split, independent of running the sender.
+abbrev h4 : Bytes
+h4 = [ 69, 0, 0, 29, 0, 0, 0, 0, 64, 253, 141, 166, 192, 0, 2, 1, 198, 51, 100, 9 ]
+
+abbrev split4 : Split (h4 ++ body) 28 4660 [ a4, b4 ]
+split4 = record {
+    header = h4; body = body; copied = []; v4 = true; link = 0;
+    partition = refl; copying = λ _. all fresh; width = omega; assigned = grind_qf;
+    nonempty = omega;
+    complete = append {off = 8} {frames = [ a4 ]} 1 false b4
+        (append {off = 0} {frames = []} 8 true a4 begin omega refl omega grind_qf grind_qf grind_qf omega refl)
+        omega refl omega grind_qf grind_qf grind_qf omega refl
+}
+
+pub sent4 : Deliverable plan4 [ b4, a4 ]
+sent4 = transit split4 grind_qf (frame4a.valid, (frame4b.valid, tt)) ipv4.fits (Permᴰ.swap refl refl)
+
+-- A 57-byte IPv6 input exceeds MTU 56. The middle piece starts
+-- at offset eight and the last carries the seventeenth byte.
+abbrev h6 : Bytes
+h6 = [ 96, 0, 0, 0, 0, 17, 253, 64 ] ++ endpoints
+
+abbrev data6 : Bytes
+data6 = body ++ [ 10, 11, 12, 13, 14, 15, 16, 17 ]
+
+abbrev mid : Bytes
+mid = [ 96, 0, 0, 0, 0, 16, 44, 64 ] ++ endpoints
+    ++ [ 253, 0, 0, 9, 18, 52, 86, 120, 9, 10, 11, 12, 13, 14, 15, 16 ]
+
+abbrev tail6 : Bytes
+tail6 = [ 96, 0, 0, 0, 0, 9, 44, 64 ] ++ endpoints
+    ++ [ 253, 0, 0, 16, 18, 52, 86, 120, 17 ]
+
+abbrev split6 : Split (h6 ++ data6) 56 305419896 [ a6, mid, tail6 ]
+split6 = record {
+    header = h6; body = data6; copied = []; v4 = false; link = 6;
+    partition = refl; copying = λ v. absurd (grind_qf v); width = omega; assigned = grind_qf;
+    nonempty = omega;
+    complete = append {off = 16} {frames = [ a6, mid ]} 1 false tail6
+        (append {off = 8} {frames = [ a6 ]} 8 true mid
+            (append {off = 0} {frames = []} 8 true a6 begin omega refl omega grind_qf grind_qf grind_qf omega refl)
+            omega refl omega grind_qf grind_qf grind_qf omega refl)
+        omega refl omega grind_qf grind_qf grind_qf omega refl
+}
+
+abbrev three : Plan
+three = record { key = key6 a6; header = restore false (desc false a6); body = data6; ecn = 0 }
+
+pub sent6 : Deliverable three [ mid, tail6, a6 ]
+sent6 =
+    let middle : Read6 mid = ((omega, omega, refl, refl, (refl, refl)), refl,
+        (refl, inr (refl, omega, omega, grind_qf, inr (omega, refl))), grind_qf, grind_qf) in
+    let final : Read6 tail6 = ((omega, omega, refl, refl, (refl, refl)), refl,
+        (refl, inr (refl, omega, omega, grind_qf, inl refl)), grind_qf, grind_qf) in
+    transit split6 grind_qf (frame6a.valid, (middle, (final, tt))) grind_qf
+        (Permᴰ.trans (Permᴰ.swap refl refl) (Permᴰ.cons refl (Permᴰ.swap refl refl)))
+
+pub sent_output6 : expected three ≡ h6 ++ data6
+sent_output6 = refl

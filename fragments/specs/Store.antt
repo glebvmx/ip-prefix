@@ -1,7 +1,8 @@
 -- SPDX-License-Identifier: Apache-2.0
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
-from std.Bool use Bool, true, false, true≢false
+from std.Bool use Bool, true, false, true≢false, cond, ◌&&◌
+from native.Bool use leb, ltb
 from std.List use List, ◌++◌
 from std.Logic use inl, inr, ◌⊎◌
 from native.List use
@@ -125,6 +126,29 @@ coverage old off n fits i marked =
               (omega only (out, length-replicate n true)) in
       inl (sym same ∙ marked)
   | inr within ↦ inr within
+  ]
+  where
+    order : (i off n : ℕ) → ((i < off) ⊎ (off + n ≤ i)) ⊎ ((off ≤ i) × (i < off + n))
+    order i off n = omega
+
+-- The mark operation as a pointwise interval update. Outside the interval
+-- this equality also preserves false marks, including beyond the buffer.
+pub mark_at : (flags : List Bool) (off n i : ℕ) → off + n ≤ length flags
+    → get_or (mark flags off n) i false ≡
+      cond (leb off i && ltb i (off + n)) true (get_or flags i false)
+mark_at flags off n i fit =
+  let len = length-replicate n true in
+  elim (order i off n) [
+    inl out ↦
+      outside flags off (ones n) false i (omega only fit) (omega only (out, len))
+      ∙ (grind only out)
+  | inr within ↦
+    let j = i - off in
+    let index : i ≡ off + j = omega only within in
+    ap (λ k. get_or (mark flags off n) k false) index
+      ∙ inside flags off (ones n) false j (omega only fit) (omega only (within, len))
+      ∙ get_or-replicate true false n (omega only within)
+      ∙ (grind only within)
   ]
   where
     order : (i off n : ℕ) → ((i < off) ⊎ (off + n ≤ i)) ⊎ ((off ≤ i) × (i < off + n))

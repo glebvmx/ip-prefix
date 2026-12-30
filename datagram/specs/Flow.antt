@@ -1,0 +1,171 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, bit_or
+from native.List use
+    length, take, drop, set, get_or-append, get_or-append_right, get_or-take, get_or-drop,
+    get_or-set-ne, length-append, length-set, length-drop, length-take_of_le
+from std.Bool use Bool, true, false, cond
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌
+from std.List use [], ◌∷◌, ◌++◌
+from Rattle.core.specs.Numbers.Bits use big_endian
+from Rattle.std.specs.System.Net use of_octets
+from Rattle.rattler_forward.specs use raw, checked
+from Rattle.rattler_fragments.specs use Key
+from Rattle.rattler_datagram.specs.Wire use
+    Bytes, bytes_eq, byte, word, identifier, put16, v4_header, wire, fragment_header
+from Rattle.rattler_datagram.specs.Read use desc
+from Rattle.rattler_datagram.specs.Send use template
+from Rattle.rattler_datagram.specs.Offsets use Shape, size_put, keep, read_word, keep_word, final4
+
+-- The original addresses and protocol are read from the sender's base
+-- header. The caller supplies the ID, including all 32 bits for IPv6.
+abbrev pub source_key : Bool → Bytes → ℕ → Key
+source_key true h id = record {
+    src = inl (of_octets (drop 12 (take 16 h))); dst = inl (of_octets (drop 16 (take 20 h)));
+    id = id; protocol = byte h 9
+}
+source_key false h id = record {
+    src = inr (of_octets (drop 8 (take 24 h))); dst = inr (of_octets (drop 24 (take 40 h)));
+    id = id; protocol = byte h 6
+}
+
+-- Equal bytes at every address position imply equal decoder inputs.
+address : (xs ys : Bytes) (lo hi : ℕ) → hi ≤ length xs → hi ≤ length ys
+    → ((i : ℕ) → lo ≤ i → i < hi → byte xs i ≡ byte ys i)
+    → drop lo (take hi xs) ≡ drop lo (take hi ys)
+address xs ys lo hi left right held =
+    let a = take hi xs in
+    let b = take hi ys in
+    let l = length-take_of_le hi xs left in
+    let r = length-take_of_le hi ys right in
+    let u = length-drop lo a in
+    let v = length-drop lo b in
+    bytes_eq (drop lo a) (drop lo b) (omega only (l, r, u, v)) λ i fit.
+        let inside : lo + i < hi = omega only (fit, l, u) in
+        get_or-drop lo a i 0 ∙ get_or-take hi xs (lo + i) 0 inside
+        ∙ held (lo + i) omega inside
+        ∙ sym (get_or-drop lo b i 0 ∙ get_or-take hi ys (lo + i) 0 inside)
+
+-- IPv4 header finalization touches only version/IHL, total length and
+-- checksum. In particular it preserves the freshly assigned ID.
+unchanged4 : (f payload : Bytes) (j : ℕ) → 20 ≤ length f → j < 20
+    → (j ≡ 1) ⊎ ((4 ≤ j) × (j < 10)) ⊎ (12 ≤ j)
+    → byte (wire f payload true) j ≡ byte f j
+unchanged4 f payload j size inside free =
+    let ver = 64 + length f / 4 in
+    let v = set f 0 ver in
+    let total = length f + length payload in
+    let sized = put16 v 2 total in
+    let high = set sized 10 0 in
+    let zero = set high 11 0 in
+    let check = checked (raw true zero) in
+    let hdr = put16 zero 10 check in
+    let room : 4 ≤ length v = omega only (size, length-set f 0 ver) in
+    let len : 20 ≤ length zero = omega only (size, length-set f 0 ver, size_put v 2 total room,
+            length-set sized 10 0, length-set high 11 0) in
+    get_or-append hdr payload 0 j (omega only (len, inside, size_put zero 10 check (omega only len)))
+    ∙ keep zero 10 check j (omega only len) (omega only free)
+    ∙ get_or-set-ne high 11 j 0 0 (omega only free)
+    ∙ get_or-set-ne sized 10 j 0 0 (omega only free)
+    ∙ keep v 2 total j room (omega only free)
+    ∙ get_or-set-ne f 0 j ver 0 (omega only free)
+
+flow4 : (h copied payload : Bytes) (link id off : ℕ) (more : Bool)
+    → Shape true h copied link → id < 65536
+    → let frame = wire (fragment_header (template h copied true off) true link id off more) payload true in
+        ((desc true frame).key ≡ source_key true h id) × (byte frame 1 ≡ byte h 1)
+flow4 h copied payload link id off more shape small =
+    let base = template h copied true off in
+    let cut = length-take_of_le 20 h shape.0 in
+    let extra = length-append (take 20 h) copied in
+    let low : 20 ≤ length base = grind only (shape, cut, extra) in
+    let assigned = put16 base 4 id in
+    let flags = bit_or (off / 8) (cond more 8192 0) in
+    let f = put16 assigned 6 flags in
+    let frame = wire f payload true in
+    let len = size_put base 4 id (omega only low) in
+    let full = size_put assigned 6 flags (omega only (low, len)) ∙ len in
+    let room : 20 ≤ length f = omega only (low, full) in
+    let finished = final4 f (length payload) room (grind only (shape, cut, extra, full))
+            (grind only (shape, cut, extra, full)) in
+    let space : 20 ≤ length frame =
+        omega only (room, finished.0, length-append (v4_header f (length payload)) payload) in
+    let kept : (j : ℕ) → j < 20 → (j ≡ 1) ⊎ (j ≡ 9) ⊎ (12 ≤ j) → byte frame j ≡ byte h j =
+        λ j fits free.
+        let copy = get_or-append (take 20 h) copied 0 j (omega only (cut, fits))
+                   ∙ get_or-take 20 h j 0 fits in
+        unchanged4 f payload j room fits (omega only free)
+        ∙ keep assigned 6 flags j (omega only (len, low)) (omega only free)
+        ∙ keep base 4 id j (omega only low) (omega only free)
+        ∙ (grind only copy) in
+    let read : word frame 4 ≡ id =
+        let before : word frame 4 ≡ word f 4 =
+            grind only (unchanged4 f payload 4 room omega omega, unchanged4 f payload 5 room omega omega) in
+        before ∙ keep_word assigned 6 flags 4 (omega only (len, low)) omega
+          ∙ read_word (take 4 base) (drop 2 (drop 4 base)) 4 id
+               (length-take_of_le 4 base (omega only low)) small in
+    let src = address frame h 12 16 (omega only space) (omega only shape.0)
+                   (λ i start end. kept i (omega only end) (omega only start)) in
+    let dst = address frame h 16 20 space shape.0
+                   (λ i start end. kept i end (omega only start)) in
+    (grind only (src, dst, read, kept 9 omega omega), kept 1 omega omega)
+
+-- For a single IPv6 Fragment header, the original Next Header byte
+-- moves from offset 6 to offset 40. Its identification starts at 44.
+flow6 : (h payload : Bytes) (link id off : ℕ) (more : Bool)
+    → length h ≡ 40 → link ≡ 6 → id < 4294967296
+    → let frame = wire (fragment_header h false link id off more) payload false in
+        ((desc false frame).key ≡ source_key false h id) × (byte frame 1 ≡ byte h 1)
+flow6 h payload link id off more size at small =
+    let head = set h link 44 in
+    let base = head ++ [ byte h link ] in
+    let front = base ++ [ 0 ] in
+    let flags = big_endian 2 (bit_or off (cond more 1 0)) in
+    let part = front ++ flags in
+    let number = big_endian 4 id in
+    let f = part ++ number in
+    let count = length f + length payload - 40 in
+    let hdr = put16 f 4 count in
+    let frame = hdr ++ payload in
+    let a = length-set h link 44 ∙ size in
+    let b : length base ≡ 41 = omega only (a, length-append head [ byte h link ]) in
+    let c : length front ≡ 42 = omega only (b, length-append base [ 0 ]) in
+    let d : length part ≡ 44 = omega only (c, length-append front flags) in
+    let e : length f ≡ 48 = omega only (d, length-append part number) in
+    let updated = size_put f 4 count (omega only e) ∙ e in
+    let room : 48 ≤ length frame = omega only (updated, length-append hdr payload) in
+    let saved : (j : ℕ) → j < 48 → (j < 4) ⊎ (6 ≤ j) → byte frame j ≡ byte f j =
+        λ j fits away. get_or-append hdr payload 0 j (omega only (fits, updated))
+                      ∙ keep f 4 count j (omega only e) away in
+    let kept : (j : ℕ) → j ≤ 40 → (j ≡ 1) ⊎ (8 ≤ j) → byte frame j ≡ byte base j =
+        λ j fits away. saved j (omega only fits) (omega only away)
+            ∙ get_or-append part number 0 j (omega only (fits, d))
+            ∙ get_or-append front flags 0 j (omega only (fits, c))
+            ∙ get_or-append base [ 0 ] 0 j (omega only (fits, b)) in
+    let original : (j : ℕ) → j < 40 → (j ≡ 1) ⊎ (8 ≤ j) → byte frame j ≡ byte h j =
+        λ j fits away. kept j (omega only fits) away
+            ∙ get_or-append head [ byte h link ] 0 j (omega only (fits, a))
+            ∙ get_or-set-ne h link j 44 0 (omega only (at, away)) in
+    let next : byte frame 40 ≡ byte h 6 =
+        kept 40 omega omega ∙ get_or-append_right head [ byte h link ] 0 40 (omega only a)
+            ∙ ap (byte [ byte h link ]) {y = 0} (omega only a) ∙ ap (byte h) at in
+    let octet : (i : ℕ) → i < 4 → byte frame (44 + i) ≡ byte number i =
+        λ i fit. saved (44 + i) (omega only fit) omega
+            ∙ get_or-append_right part number 0 (44 + i) (omega only d)
+            ∙ ap (byte number) (omega only d) in
+    let read : identifier frame 44 ≡ id =
+        omega only (small, octet 0 omega, octet 1 omega, octet 2 omega, octet 3 omega) in
+    let src = address frame h 8 24 (omega only room) (omega only size)
+                   (λ i start end. original i (omega only end) (omega only start)) in
+    let dst = address frame h 24 40 (omega only room) (omega only size)
+                   (λ i start end. original i end (omega only start)) in
+    (grind only (src, dst, read, next), original 1 omega omega)
+
+pub flow : (v4 : Bool) (h copied payload : Bytes) (link id off : ℕ) (more : Bool)
+    → Shape v4 h copied link → id < 4294967296 → (v4 ≡ true → id < 65536)
+    → let frame = wire (fragment_header (template h copied v4 off) v4 link id off more) payload v4 in
+        ((desc v4 frame).key ≡ source_key v4 h id) × (byte frame 1 ≡ byte h 1)
+flow true h copied payload link id off more shape _ short =
+    flow4 h copied payload link id off more shape (short refl)
+flow false h copied payload link id off more shape small _ =
+    flow6 h payload link id off more shape.0 shape.1 small

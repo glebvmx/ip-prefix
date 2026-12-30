@@ -31,7 +31,8 @@ fn boundaries() -> Option<bool> {
     let y = parse_addr("2001:db8::2")?;
     let v4 = FlowKey::new(a, b, 65535, 17)?;
     let v6 = FlowKey::new(x, y, u32::MAX, 17)?;
-    Some(FlowKey::new(a, b, 65536, 17).is_none()
+    Some(v4.is_ipv4() && !v6.is_ipv4()
+        && FlowKey::new(a, b, 65536, 17).is_none()
         && FlowKey::new(a, y, 1, 17).is_none()
         && FlowKey::new(x, b, 1, 17).is_none()
         && Reassembly::new(v4, 0, 1).is_none()
@@ -131,6 +132,37 @@ fn expiry(key: FlowKey) -> Option<bool> {
         && cold.expire(0) && !cold.expire(0))
 }
 
+fn permutations() -> Option<bool> {
+    let v4 = FlowKey::new(parse_addr("192.0.2.4")?, parse_addr("192.0.2.5")?, 65535, 17)?;
+    let v6 = FlowKey::new(parse_addr("2001:db8::1")?, parse_addr("2001:db8::2")?, u32::MAX, 17)?;
+    let body = b"abcdefghijklmnopqrstuvwxy";
+    for key in [v4, v6] {
+        for capacity in [25usize, 64] {
+            for order in [
+                [0usize, 1, 2], [0, 2, 1], [1, 0, 2],
+                [1, 2, 0], [2, 0, 1], [2, 1, 0],
+            ] {
+                let mut slot = Reassembly::new(key, capacity, 3)?;
+                let mut now = 0u64;
+                for part in order {
+                    let start = [0usize, 8, 24][part];
+                    let end = [8usize, 24, 25][part];
+                    let result = slot.insert(key, start, part != 2, &body[start..end], now);
+                    if now < 2 {
+                        if !matches!(result, Status::Pending) || slot.payload().is_some() {
+                            return Some(false);
+                        }
+                    } else if !matches!(result, Status::Complete) || slot.payload()? != body {
+                        return Some(false);
+                    }
+                    now += 1;
+                }
+            }
+        }
+    }
+    Some(true)
+}
+
 fn main() -> u8 {
     if plan() != Some(true) { return 1; }
     if boundaries() != Some(true) { return 2; }
@@ -141,5 +173,6 @@ fn main() -> u8 {
     if overlap(key) != Some(true) { return 5; }
     if malformed(key) != Some(true) { return 6; }
     if expiry(key) != Some(true) { return 7; }
+    if permutations() != Some(true) { return 8; }
     0
 }

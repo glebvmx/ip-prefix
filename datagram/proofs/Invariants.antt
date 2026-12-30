@@ -2,22 +2,25 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.rattler_datagram.crate.given use reassemble-given, part-given, layout6-given, fragment-given, copy_options-given
-from Rattle.rattler_datagram.specs use Pending, Cuts
+from Rattle.rattler_datagram.specs use Pending, Cuts, Selected, Plan, Deliverable, Live
 from Prim.Native.Nat use ◌-◌, ◌≤◌
 from Rattle.rattler_datagram.specs use Chain, First6
 from native.List use length
+from std.Path use ◌≡◌
 
 abbrev pub reassemble {𝓁} : reassemble-given {𝓁, _}
 reassemble = record {
   loop-datagram = λ now.
-     Pending now.batch.now now.datagram-iterator now.slot now.meta now.v4;
+     Pending now.batch.now now.datagram-iterator now.slot now.meta now.v4
+     × ((p : Plan) → Deliverable p now.batch.now → Live p now.datagram-iterator now.slot now.meta now.v4);
 }
 
 abbrev pub part {𝓁} : part-given {𝓁, _}
 part = record {
     loop-protocol = λ now.
-      First6 now.p.raw.now now.p.header.now now.p.payload.now now.p.next →
-      Chain now.p.raw.now now.link now.protocol now.rest.now;
+      (First6 now.p.raw.now now.p.header.now now.p.payload.now now.p.next →
+      Chain now.p.raw.now now.link now.protocol now.rest.now)
+      × (now.p.next ≡ 44 → (now.link ≡ 6) × (now.protocol ≡ 44) × (now.rest.now ≡ now.p.payload.now));
     loop-protocol-measure = λ now. length now.rest;
 }
 
@@ -36,6 +39,6 @@ fragment = record {
 
 abbrev pub copy_options {𝓁} : copy_options-given {𝓁, _}
 copy_options = record {
-    loop-options = λ now. length now.options.now ≤ length now.args.options.now;
+    loop-options = λ now. Selected now.args.options.now now.options.now now.out;
     loop-options-measure = λ now. length now.options;
 }

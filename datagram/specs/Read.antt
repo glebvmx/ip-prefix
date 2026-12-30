@@ -1,0 +1,75 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌, ◌%◌, ◌*◌, bit_and
+from native.List use length, take, drop
+from native.Bool use eqb
+from std.Bool use true, false, not, Bool, cond
+from std.Logic use inl, inr
+from std.Path use ◌≡◌
+from Rattle.rattler_datagram.specs.Wire use Bytes, Fragment, is_v4, byte, word, identifier
+from Rattle.rattler_packet.specs use Frame4, Frame6, Walkable, View, view4, view6
+from Rattle.rattler_forward.specs use raw, checked
+from Rattle.std.specs.System.Net use of_octets
+from Rattle.rattler_fragments.specs use Addr, Key
+from std.List use ◌++◌
+
+abbrev pub size4 : Bytes → ℕ
+size4 xs = byte xs 0 % 16 * 4
+
+abbrev pub key4 : Bytes → Key
+key4 xs = record {
+   src = inl (of_octets (drop 12 (take 16 xs))); dst = inl (of_octets (drop 16 (take 20 xs)));
+   id = word xs 4; protocol = byte xs 9
+}
+
+abbrev pub key6 : Bytes → Key
+key6 xs = record {
+   src = inr (of_octets (drop 8 (take 24 xs))); dst = inr (of_octets (drop 24 (take 40 xs)));
+   id = identifier xs 44; protocol = byte xs 40
+}
+
+-- Canonical description read directly from the frame, independent of
+-- the slot. This IPv6 admission profile puts Fragment at byte 40.
+abbrev pub desc : Bool → Bytes → Fragment
+desc v4 xs =
+    cond v4
+      (record { key = key4 xs; offset = bit_and (word xs 6) 8191 * 8;
+                more = not (eqb (bit_and (word xs 6) 8192) 0); bytes = drop (size4 xs) xs;
+                base = take (size4 xs) xs; link = 0; next = byte xs 9 })
+      (record { key = key6 xs; offset = bit_and (word xs 42) 65528;
+                more = not (eqb (bit_and (word xs 42) 1) 0); bytes = drop 48 xs;
+                base = take 40 xs; link = 6; next = byte xs 40 })
+
+-- Protocols without a transport-specific minimum in upper_size.
+abbrev pub Opaque : ℕ → Type 0
+Opaque n = (n ≡ 6 → ⊥) × (n ≡ 17 → ⊥) × (n ≡ 58 → ⊥)
+         × (n ≡ 33 → ⊥) × (n ≡ 132 → ⊥) × (n ≡ 136 → ⊥)
+
+abbrev pub Read4 : Bytes → Type 0
+Read4 xs = Frame4 xs (size4 xs) × (checked (raw true (take (size4 xs) xs)) ≡ 0)
+    × (word xs 6 ≡ 0 → ⊥) × (bit_and (word xs 6) 49152 ≡ 0)
+
+abbrev pub Read6 : Bytes → Type 0
+Read6 xs = Frame6 xs (byte xs 0) × (byte xs 6 ≡ 44)
+    × Walkable (key6 xs).src 44 (drop 40 xs) 8
+    × Opaque (byte (drop 40 xs) 0)
+    × (bit_and (word xs 42) 65529 ≡ 0 → ⊥)
+
+abbrev pub Readable : Bool → Bytes → Type 0
+Readable true xs = Read4 xs
+Readable false xs = Read6 xs
+
+abbrev pub Input : Bool → Bytes → Bytes → Bytes → Addr → Addr → ℕ → Type 0
+Input v4 xs h payload src dst proto =
+    Readable v4 xs × (is_v4 src ≡ v4) × (is_v4 dst ≡ v4)
+    × (src ≡ (desc v4 xs).key.src) × (dst ≡ (desc v4 xs).key.dst)
+    × (xs ≡ h ++ payload) × (length h + length payload ≡ length xs)
+    × (v4 ≡ true → (h ≡ take (size4 xs) xs) × (payload ≡ drop (size4 xs) xs))
+    × (v4 ≡ false → (length h ≡ 40) × (proto ≡ 44) × (payload ≡ drop 40 xs))
+
+pub parsed : (v4 : Bool) (xs h payload opts : Bytes) (s d : Addr) (ttl proto : ℕ)
+    → Readable v4 xs → View xs h opts s d ttl proto → xs ≡ h ++ payload
+    → length h + length payload ≡ length xs → Input v4 xs h payload s d proto
+parsed true xs h body opts s d ttl proto good view eq total =
+    grind_qf (view4 xs (size4 xs) h body opts s d ttl proto good.0 view eq)
+parsed false xs h body opts s d ttl proto good view eq total =
+    grind_qf (view6 xs (byte xs 0) h body opts s d ttl proto good.0 view eq)

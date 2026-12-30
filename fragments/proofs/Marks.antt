@@ -4,6 +4,7 @@ mod Marks ⦃this_target : ThisTarget⦄ where
 use Rattle.rattler_fragments.crate.needs as goals
 from Rattle.rattler_fragments.specs.Store use kept, stored, coverage
 from Rattle.rattler_fragments.specs.Count use increment, empty, empty_below, gapless
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
 from native.List use get_elem?-eq-get_or, get_or
 from std.Bool use Bool, false, true, false≢true
 from std.Option use some
@@ -13,8 +14,8 @@ no_true : (b : Bool) → (b ≡ true → ⊥) → b ≡ false
 no_true true h = absurd (h refl)
 no_true false _ = refl
 
-pub overlap-returns {𝓁} : goals.overlap-returns-goal {𝓁}
-overlap-returns h clear i inside =
+pub overlap-returns-clause-clear {𝓁} : goals.overlap-returns-clause-clear-goal {𝓁}
+overlap-returns-clause-clear h clear i inside =
   let xs = h.args.marks.now in
   let lookup = get_elem?-eq-get_or xs false {n = i} inside in
   no_true (get_or xs i false) λ marked.
@@ -63,3 +64,11 @@ impl-Reassembly-ready-returns-clause-model h =
     (λ match. (grind_qf, grind_qf,
        (gapless s.used s.end grind_qf (λ i mark. grind_qf (inv.bounded i mark))).0 grind_qf),
      λ ready. grind_qf ((gapless s.used s.end grind_qf (λ i mark. grind_qf (inv.bounded i mark))).1 ready.2))
+
+pub overlap-returns-clause-vacant {𝓁} : goals.overlap-returns-clause-vacant-goal {𝓁}
+overlap-returns-clause-vacant h free =
+  no_true h.contains.result λ yes.
+    let (i, x, found, test) = h.contains.ensures.value.0 yes in
+    let xs = h.args.marks.now in
+    let lookup = get_elem?-eq-get_or xs false {n = i} (at_bound xs i found) in
+    absurd (grind_qf (test, found, lookup, free i (at_bound xs i found)))

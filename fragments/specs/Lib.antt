@@ -3,35 +3,7 @@ pub mod Store
 pub mod Count
 pub from Count use *
 pub from Store use *
-from Prim.Native.Nat use ℕ, ◌<◌
-from std.Bool use Bool, false
-from std.Path use ◌≡◌
-from std.Logic use ◌⊎◌
-from std.List use List
-
-pub record Piece : Type 0 where
-  pub offset : ℕ
-  pub len : ℕ
-  pub more : Bool
-
-abbrev pub Addr : Type 0
-Addr = ℕ ⊎ ℕ
-
-pub record Key : Type 0 where
-  pub src : Addr
-  pub dst : Addr
-  pub id : ℕ
-  pub protocol : ℕ
-
-pub record Slot : Type 0 where
-  pub key : Key
-  pub deadline : ℕ
-  pub buffer : List ℕ
-  pub used : List Bool
-  pub count : ℕ
-  pub high : ℕ
-  pub end : ℕ
-  pub closed : Bool
-
-abbrev pub Ready : Slot → Type 0
-Ready s = (s.closed ≡ false) × (0 < s.end) × Gapless s.used s.end
+pub mod Model
+pub from Model use *
+pub mod Delivery
+pub from Delivery use *

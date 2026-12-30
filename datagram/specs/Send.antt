@@ -6,6 +6,7 @@ from std.Bool use Bool, true, false, cond, ◌&&◌
 from std.Path use ◌≡◌
 from std.List use List, [], ◌∷◌, ◌++◌
 from Rattle.rattler_datagram.specs.Wire use Bytes, wire, fragment_header
+from Rattle.rattler_datagram.specs.Options use Copied
 
 abbrev pub template : Bytes → Bytes → Bool → ℕ → Bytes
 template header copied v4 i = cond (v4 && ltb 0 i) (take 20 header ++ copied) header
@@ -33,5 +34,8 @@ pub record Split (xs : Bytes) (mtu id : ℕ) (frames : List Bytes) : Type 0 wher
   pub v4 : Bool
   pub link : ℕ
   pub partition : header ++ body ≡ xs
+  pub copying : v4 ≡ true → Copied (drop 20 header) copied
+  pub width : id < 4294967296
+  pub assigned : v4 ≡ true → id ≤ 65535
   pub nonempty : 0 < length body
   pub complete : Cuts header body copied v4 link mtu id (length body) frames
