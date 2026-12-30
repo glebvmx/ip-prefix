@@ -1,0 +1,78 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌^◌, ◌<◌
+from Rattle.rattler_ip.specs.Network use Addr, number, width
+from Rattle.std.specs.System.Lemmas.Net use ipv6_is_read
+from Rattle.std.specs.System.Net use IsIp, Parses, ip_text, number_after, of_octets
+from RattleGenerated.Prelude use Ok, Result
+from native.List use length
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌↔◌
+from std.Option use Option, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The underlying FromStr contract returns a Result.
+pub round4 : {E : Type 0} (a : ℕ) (r : Result (ℕ ⊎ ℕ) E)
+    → a < 2 ^ 32 → Parses IsIp (ip_text (inl a)) r → r ≡ Ok (inl a)
+round4 a r small parses = (parses (inl a)).1 (small, refl)
+
+pub round6 : {E : Type 0} (a : ℕ) (r : Result (ℕ ⊎ ℕ) E)
+    → a < 2 ^ 128 → Parses IsIp (ip_text (inr a)) r → r ≡ Ok (inr a)
+round6 a r small parses = (parses (inr a)).1 (ipv6_is_read a small)
+
+-- parse_addr exposes Option. The width bound comes from the address type.
+abbrev pub Reads : List ℕ → Option Addr → Type 0
+Reads text r = (a : Addr) → r ≡ some a ↔ IsIp text a
+
+pub parse_format : (a : Addr) (r : Option Addr)
+    → number a < 2 ^ width a → Reads (ip_text a) r → r ≡ some a
+parse_format (inl n) r small reads = (reads (inl n)).1 (small, refl)
+parse_format (inr n) r small reads = (reads (inr n)).1 (ipv6_is_read n small)
+
+-- Once an address has been printed, parsing and printing again gives
+-- exactly the first string, preserving even a mapped address's family.
+pub canonical_idempotent : (a b : Addr) (r : Option Addr)
+    → number a < 2 ^ width a → Reads (ip_text a) r → r ≡ some b
+    → ip_text b ≡ ip_text a
+canonical_idempotent a b r small reads parsed =
+    ap ip_text (some-injective b a (sym parsed ∙ parse_format a r small reads))
+
+-- octets() returns a fixed-size array whose big-endian value is the address.
+-- Compose that contract with the corresponding branch of from_octets.
+pub binary_round4 : (n : ℕ) (bytes : List ℕ) (r : Option Addr)
+    → length bytes ≡ 4 → of_octets bytes ≡ n
+    → (length bytes ≡ 4 → r ≡ some (inl (of_octets bytes)))
+    → r ≡ some (inl n)
+binary_round4 n bytes r size encoded decoded =
+    decoded size ∙ ap (λ x. some (inl x)) encoded
+
+pub binary_round6 : (n : ℕ) (bytes : List ℕ) (r : Option Addr)
+    → length bytes ≡ 16 → of_octets bytes ≡ n
+    → (length bytes ≡ 16 → r ≡ some (inr (of_octets bytes)))
+    → r ≡ some (inr n)
+binary_round6 n bytes r size encoded decoded =
+    decoded size ∙ ap (λ x. some (inr x)) encoded
+
+-- Conversely, the same integer at the same byte width has just one
+-- encoding. Without the width premise, leading zero bytes would be lost.
+abbrev pub Bytes : List ℕ → Type 0
+Bytes [] = Unit {0}
+Bytes (x ∷ xs) = (x < 256) × Bytes xs
+
+same_digits : (a b : ℕ) (xs ys : List ℕ)
+    → length xs ≡ length ys → Bytes xs → Bytes ys
+    → number_after 256 a xs ≡ number_after 256 b ys
+    → (a ≡ b) × (xs ≡ ys)
+same_digits a b [] [] _ _ _ same = (same, refl)
+same_digits a b [] (_ ∷ _) size _ _ _ = absurd (omega only size)
+same_digits a b (_ ∷ _) [] size _ _ _ = absurd (omega only size)
+same_digits a b (x ∷ xs) (y ∷ ys) size left right same =
+    let rest = same_digits (a * 256 + x) (b * 256 + y) xs ys
+          (omega only size) left.1 right.1 same in
+    let digit : x ≡ y = omega only (left.0, right.0, rest.0) in
+    (omega only (digit, rest.0), rw (digit, rest.1) refl)
+
+pub octets_unique : (xs ys : List ℕ)
+    → length xs ≡ length ys → Bytes xs → Bytes ys
+    → of_octets xs ≡ of_octets ys → xs ≡ ys
+octets_unique xs ys size left right same =
+    (same_digits 0 0 xs ys size left right same).1

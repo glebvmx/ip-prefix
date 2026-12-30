@@ -1,0 +1,4 @@
+/bazel-*
+/.work/
+/dist/
+/ci_negative_*/

@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Run once, from an approved immutable revision and a reserved delivery path.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+rev=$(git rev-parse --verify "${1:?approved revision}^{commit}")
+[[ "$rev" == "$1" ]]
+dest=${2:?new delivery directory}
+mkdir "$dest"
+name=rattler_ip-0.1.0
+git archive --format=tar --prefix="$name/" "$rev" | gzip -n -9 >"$dest/$name.tar.gz"
+(cd "$dest" && sha256sum "$name.tar.gz" >"$name.tar.gz.sha256")

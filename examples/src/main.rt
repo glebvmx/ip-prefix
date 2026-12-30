@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A standalone consumer. Each example exercises only the public API.
+
+#![dialect(Rust)]
+
+use rattler_ip::{
+    IpAddr, Prefix, aggregate, cidr_contains, format_prefix, from_octets,
+    lpm, parse_addr, parse_prefix, unmap,
+};
+
+fn bgp() -> Option<bool> {
+    // Keep path attributes in the caller's table. The index survives ties.
+    let parent = parse_prefix("2001:db8::/32")?;
+    let left = parse_prefix("2001:db8::/33")?;
+    let right = parse_prefix("2001:db8:8000::/33")?;
+    let routes = [parent, right, left, right];
+    let (index, winner) = lpm(&routes, parse_addr("2001:db8:9000::1")?)?;
+    if index != 1 || winner.bits() != 33 { return Some(false); }
+
+    // Only aggregate destinations whose routing policy allows the same action.
+    let mut destinations = [right, left];
+    let count = aggregate(&mut destinations);
+    Some(count == 1 && format_prefix(destinations[0]).as_str() == "2001:db8::/32")
+}
+
+fn arp() -> Option<bool> {
+    let sender = [192u8, 0, 2, 17];
+    let IpAddr::V4(address) = from_octets(&sender)? else { return Some(false); };
+    Some(address.octets() == sender && address.to_bits() == 0xc0000211)
+}
+
+fn acl() -> bool {
+    cidr_contains(0xc0000211, 0xc00002ff, 24)
+        && !cidr_contains(0xc0000311, 0xc0000200, 24)
+        && !cidr_contains(0xc0000211, 0xc0000211, 33)
+}
+
+fn hop_nos() -> Option<bool> {
+    // Preserve the interface address. Derive a separate network for lookups.
+    let interface = parse_prefix("192.0.2.17/24")?;
+    let network = interface.masked();
+    let mapped = parse_addr("::ffff:192.0.2.17")?;
+    Some(format_prefix(interface).as_str() == "192.0.2.17/24"
+        && format_prefix(network).as_str() == "192.0.2.0/24"
+        && !network.contains(mapped)
+        && network.contains(unmap(mapped)))
+}
+
+// HOP NOS Core policy input. A bare address denotes one IPv4 host. Reject
+// host bits in explicit networks, and check the family before any conversion.
+fn policy_prefix(text: &str) -> Option<Prefix> {
+    let prefix = match parse_prefix(text) {
+        Some(p) => p,
+        None => Prefix::new(parse_addr(text)?, 32)?,
+    };
+    let IpAddr::V4(addr) = prefix.addr() else { return None; };
+    let IpAddr::V4(base) = prefix.masked().addr() else { return None; };
+    if addr.to_bits() != base.to_bits() { return None; }
+    Some(prefix)
+}
+
+fn hop_nos_core() -> Option<bool> {
+    let host = policy_prefix("192.0.2.17")?;
+    let network = policy_prefix("192.0.2.0/24")?;
+    Some(format_prefix(host).as_str() == "192.0.2.17/32"
+        && network.bits() == 24 && network.contains(host.addr())
+        && policy_prefix("192.0.2.17/24").is_none()
+        && policy_prefix("192.0.2.17/33").is_none()
+        && policy_prefix("2001:db8::/32").is_none()
+        && policy_prefix("::ffff:192.0.2.17").is_none()
+        && policy_prefix("::ffff:192.0.2.0/120").is_none())
+}
+
+fn main() -> u8 {
+    if bgp() != Some(true) { return 1; }
+    if arp() != Some(true) { return 2; }
+    if !acl() { return 3; }
+    if hop_nos() != Some(true) { return 4; }
+    if hop_nos_core() != Some(true) { return 5; }
+    0
+}

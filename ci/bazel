@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+exec bazel --output_user_root="${BAZEL_ROOT:?}" --host_jvm_args=-XX:ActiveProcessorCount=4 build \
+  --override_module="rattle=${RATTLE_ROOT:?}" --repository_cache="${BAZEL_CACHE:?}" \
+  --jobs=1 --local_resources=cpu=4 --color=no --curses=no --show_progress_rate_limit=15 "$@"

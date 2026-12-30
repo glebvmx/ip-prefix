@@ -1,0 +1,6 @@
+# Rattler baseline allocator ABI, from tools/tracer/probes/heap.txt.
+allocate global::extern-allocate 0
+allocate global::extern-allocate_zeroed 0
+allocate global::extern-reallocate 2
+phase *::run_batch as ip_batch
+phase *::allocation_probe as ip_probe

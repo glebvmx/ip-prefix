@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# The standard Rattler tracer can cover every allocator call in baseline code.
+# Time the same executable unmodified, with no tracing in the timed process.
+rattle_binary(
+    name = "bench_rt",
+    baseline = True,
+    deps = [
+        "//:rattler_ip",
+        "@rattle//library/std",
+    ],
+)

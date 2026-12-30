@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source ci/stand/toolchain
+exec 9>"${BAZEL_ROOT:?}/rattler-ip.lock"
+flock -n 9 || { echo 'another verification is running' >&2; exit 73; }
+test "$(go env GOVERSION)" = "go$GO_VERSION"
+printf '%s  %s\n' "$BAZEL_SHA256" "$(command -v bazel)" | sha256sum -c --strict
+check_tools() {
+    (cd "${RATTLE_ROOT:?}" && sha256sum --strict -c -) <ci/stand/compiler.sha256
+}
+check_tools
+ci/inputs | cmp - ci/stand/inputs.sha256
+ci/bazel --lockfile_mode=error //:rattler_ip //examples:consumer //driver:driver \
+    //bench_rt:bench_rt @rattle//tools/tracer:tracer 9>&-
+check_tools
+cmp bazel-bin/external/rattle+/rattle "$RATTLE_ROOT/build/rattle"
+for binary in examples/consumer driver/driver bench_rt/bench_rt external/rattle+/tools/tracer/tracer; do
+    test -s "bazel-bin/$binary"
+    cmp "bazel-bin/$binary" "bazel-bin/$binary.verdict"
+    test ! -s "bazel-bin/$binary.verdict.axioms"
+done
+mkdir -p .work
+while read -r path; do
+    test -s "bazel-bin/$path"
+    sha256sum "bazel-bin/$path"
+done <ci/stand/artifacts >.work/actual.sha256
+cmp .work/actual.sha256 ci/stand/proofs.sha256
+bazel-bin/examples/consumer
+export RATTLER_IP_DRIVER="$PWD/bazel-bin/driver/driver" RATTLER_IP_REQUIRE_DRIVER=1
+export GOWORK=off GOTOOLCHAIN=local GOPROXY=off
+go vet ./...
+go test -count=1 -v ./... >.work/tests.log || { cat .work/tests.log; exit 1; }
+if grep -F -- '--- SKIP:' .work/tests.log; then exit 1; fi
+grep -E 'PASS: TestDriver|^ok' .work/tests.log
+go test ./oracle -run='^$' -fuzz='^FuzzDriver$' -fuzztime=30s -fuzzminimizetime=1s -parallel=1 | tee .work/fuzz.log
+ci/negative 9>&-
+ci/inputs | cmp - ci/stand/inputs.sha256
+sha256sum --strict -c ci/stand/proofs.sha256

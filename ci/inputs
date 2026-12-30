@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+set -euo pipefail
+export LC_ALL=C
+find .bazelrc .bazelversion MODULE.bazel MODULE.bazel.lock BUILD.bazel go.mod \
+    src specs proofs examples driver oracle benchmarks bench_rt ci .github/workflows \
+    -type f ! -path ci/stand/inputs.sha256 ! -path ci/stand/proofs.sha256 \
+    ! -path 'benchmarks/results/*' -print0 | sort -z | xargs -0 sha256sum

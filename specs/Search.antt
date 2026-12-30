@@ -1,0 +1,141 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.rattler_ip.specs.Network use Prefix, Addr, member
+from native.Bool use ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, true, false, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌↔◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌≡◌, ◌∙◌
+
+-- Scan in original table order. Equal lengths keep the earlier index.
+abbrev pub improves : Prefix → Option (ℕ × Prefix) → Bool
+improves p none = true
+improves p (some old) = ltb old.1.bits p.bits
+
+abbrev pub step : Addr → ℕ → Option (ℕ × Prefix) → Prefix → Option (ℕ × Prefix)
+step x i best p = cond (member p x && improves p best) (some (i, p)) best
+
+abbrev pub scan : Addr → ℕ → Option (ℕ × Prefix) → List Prefix → Option (ℕ × Prefix)
+scan x i best [] = best
+scan x i best (p ∷ rest) = scan x (i + 1) (step x i best p) rest
+
+-- The winner is an actual matching entry in the first n positions.
+abbrev pub Valid : Addr → List Prefix → ℕ → Option (ℕ × Prefix) → Type 0
+Valid x table n none = Unit {0}
+Valid x table n (some e) =
+    (e.0 < n) × (get_elem? table e.0 ≡ some e.1) × (member e.1 x ≡ true)
+
+-- A missing result cannot dominate any hit. Ties prefer lower indices.
+abbrev pub Beats : Option (ℕ × Prefix) → ℕ → Prefix → Type 0
+Beats none j q = ⊥
+Beats (some e) j q = (q.bits ≤ e.1.bits) × (q.bits ≡ e.1.bits → e.0 ≤ j)
+
+abbrev pub Best : Addr → List Prefix → ℕ → Option (ℕ × Prefix) → Type 0
+Best x table n best =
+    Valid x table n best × ((j : ℕ) (q : Prefix) → j < n → get_elem? table j ≡ some q
+      → member q x ≡ true → Beats best j q)
+
+decide : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+decide true = inl refl
+decide false = inr refl
+
+kept : (x : Addr) (table : List Prefix) (i : ℕ) (best : Option (ℕ × Prefix))
+    → Valid x table i best → Valid x table (i + 1) best
+kept _ _ _ none _ = tt
+kept _ _ _ (some e) ok = (omega only ok.0, ok.1, ok.2)
+
+replaced : (best : Option (ℕ × Prefix)) (i j : ℕ) (p q : Prefix)
+    → improves p best ≡ true → Beats best j q → Beats (some (i, p)) j q
+replaced none _ _ _ _ _ beats = absurd beats
+replaced (some e) i j p q longer beats =
+    let strict : q.bits < p.bits = grind only (longer, beats.0) in
+    (omega only strict, λ tied. omega only (strict, tied))
+
+already_best : (x : Addr) (table : List Prefix) (i : ℕ) (best : Option (ℕ × Prefix)) (p : Prefix)
+    → Valid x table i best → member p x ≡ true → (member p x && improves p best) ≡ false
+    → Beats best i p
+already_best _ _ _ none _ _ hit skip = absurd (grind only (hit, skip))
+already_best _ _ _ (some e) _ ok hit skip = (grind only (hit, skip), λ _. omega only ok.0)
+
+extend : (x : Addr) (table : List Prefix) (i : ℕ) (best : Option (ℕ × Prefix)) (p : Prefix)
+    → get_elem? table i ≡ some p → Best x table i best
+    → Best x table (i + 1) (step x i best p)
+extend x table i best p here prior =
+    elim (decide (member p x && improves p best)) [
+      inl take_it ↦ rw take_it ((omega, here, grind only take_it),
+        λ j q bound found hit. elim (earlier j i bound) [
+          inl before ↦ replaced best i j p q (grind only take_it) (prior.1 j q before found hit)
+        | inr same ↦
+            let eq = some-injective q p (sym found ∙ ap (get_elem? table) same ∙ here) in
+            (grind only eq, λ _. omega only same)
+        ])
+    | inr keep_it ↦ rw keep_it (kept x table i best prior.0,
+        λ j q bound found hit. elim (earlier j i bound) [
+          inl before ↦ prior.1 j q before found hit
+        | inr same ↦
+            let eq = some-injective q p (sym found ∙ ap (get_elem? table) same ∙ here) in
+            rw (same, eq) (already_best x table i best p prior.0 (rw (sym eq) hit) keep_it)
+        ])
+    ]
+  where
+    earlier : (j i : ℕ) → j < i + 1 → j < i ⊎ (j ≡ i)
+    earlier _ _ bound = omega only bound
+
+-- Relate a suffix of the work list to its original indices, keeping duplicates.
+finish : (x : Addr) (table : List Prefix) (i : ℕ) (best : Option (ℕ × Prefix)) (rest : List Prefix)
+    → i + length rest ≡ length table
+    → ((j : ℕ) → get_elem? table (i + j) ≡ get_elem? rest j)
+    → Best x table i best
+    → Best x table (length table) (scan x i best rest)
+finish x table i best [] size _ prior =
+    let done : length table ≡ i = omega only size in rw done prior
+finish x table i best (p ∷ rest) size agrees prior =
+    let here : get_elem? table i ≡ some p = ap (get_elem? table) (show_zero i) ∙ agrees 0 in
+    finish x table (i + 1) (step x i best p) rest (omega only size)
+      (λ j. ap (get_elem? table) (advance i j) ∙ agrees (suc j))
+      (extend x table i best p here prior)
+  where
+    show_zero : (i : ℕ) → i ≡ i + 0
+    show_zero _ = omega
+    advance : (i j : ℕ) → i + 1 + j ≡ i + suc j
+    advance _ _ = omega
+
+pub search_correct : (x : Addr) (table : List Prefix)
+    → Best x table (length table) (scan x 0 none table)
+search_correct x table =
+    finish x table 0 none table omega
+      (λ j. ap (get_elem? table) (zero_left j))
+      (tt, λ j q before. absurd (omega only before))
+  where
+    zero_left : (j : ℕ) → 0 + j ≡ j
+    zero_left _ = omega
+
+-- Export both outcomes directly, so that callers only need the scan equation.
+pub some_result : (x : Addr) (table : List Prefix) (i : ℕ) (p : Prefix)
+    → scan x 0 none table ≡ some (i, p)
+    → (i < length table) × (get_elem? table i ≡ some p) × (member p x ≡ true)
+      × ((j : ℕ) (q : Prefix) → j < length table → get_elem? table j ≡ some q
+        → member q x ≡ true → (q.bits ≤ p.bits) × (q.bits ≡ p.bits → i ≤ j))
+some_result x table i p found =
+    let best = subst (Best x table (length table)) found (search_correct x table) in
+    (best.0.0, best.0.1, best.0.2, best.1)
+
+pub none_iff : (x : Addr) (table : List Prefix)
+    → (scan x 0 none table ≡ none)
+      ↔ ((j : ℕ) (q : Prefix) → j < length table → get_elem? table j ≡ some q → member q x ≡ false)
+none_iff x table =
+    (λ absent j q bound found.
+       let best = subst (Best x table (length table)) absent (search_correct x table) in
+       elim (decide (member q x)) [
+         inl hit ↦ absurd (best.1 j q bound found hit)
+       | inr miss ↦ miss
+       ],
+     λ misses. no_winner (scan x 0 none table) (search_correct x table).0 misses)
+  where
+    no_winner : (answer : Option (ℕ × Prefix)) → Valid x table (length table) answer
+        → ((j : ℕ) (q : Prefix) → j < length table → get_elem? table j ≡ some q → member q x ≡ false)
+        → answer ≡ none
+    no_winner none _ _ = refl
+    no_winner (some e) ok misses = absurd (cc only (ok.2, misses e.0 e.1 ok.0 ok.1))

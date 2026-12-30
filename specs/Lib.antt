@@ -1,0 +1,42 @@
+-- SPDX-License-Identifier: Apache-2.0
+pub mod Network
+pub mod Laws
+pub mod Reduction
+pub mod Stack
+pub from Stack use stack
+pub from Reduction use push, consume, compact, in_union
+pub mod Search
+pub from Search use scan
+pub from Network use *
+pub use Rattle.std.specs.System.Net as net
+from std.Option use Option, none, some
+from std.Bool use Bool, cond, false
+from native.Bool use leb
+from Prim.Native.Nat use ℕ
+
+from std.List use List, map, Perm
+use std.List.Perm
+from std.Path use ◌≡◌
+from Laws use mask_member, covered, siblings
+from Reduction use Reduces, preserves, aggregated
+
+abbrev pub make : Addr → ℕ → Option Prefix
+make a k = cond (leb k (width a)) (some (record { addr = a; bits = k })) none
+
+abbrev pub intersection : Prefix → Prefix → Option Prefix
+intersection a b = cond (subnet a b) (some (masked a)) (cond (subnet b a) (some (masked b)) none)
+
+
+pub aggregation_preserves : (x : Addr) (a b : List Prefix) → Reduces a b → in_union x a ≡ in_union x b
+aggregation_preserves x a b run = preserves mask_member covered siblings x run
+
+abbrev pub normalize_all : List Prefix → List Prefix
+normalize_all = map masked
+
+pub coverage : (x : Addr) (original sorted : List Prefix) → Perm original sorted
+    → in_union x original ≡ in_union x (compact (normalize_all sorted))
+coverage x original sorted order =
+  aggregation_preserves x original _ (aggregated original _ (Perm.map masked order))
+
+abbrev pub cidr_contains : ℕ → ℕ → ℕ → Bool
+cidr_contains address network k = cond (leb k 32) (same 32 k network address) false
