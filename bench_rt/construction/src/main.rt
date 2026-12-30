@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The measured phase owns the public constructor call and nothing else.
+
+#![dialect(Rust)]
+
+use rattler_ip::{Prefix, from_octets};
+use rattler_radix::Radix;
+use std::{env, fs, mem, time::Instant};
+
+#[inline(never)]
+fn run_batch(table: &[Prefix]) -> Radix {
+    Radix::new(table)
+}
+
+#[inline(never)]
+fn allocation_probe() -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(4096);
+    bytes.push(42);
+    bytes
+}
+
+fn main() {
+    assert!(allocation_probe()[0] == 42);
+    let mut args = env::args().skip(1);
+    let width = args.next().unwrap().parse::<usize>().unwrap();
+    let n = args.next().unwrap().parse::<usize>().unwrap();
+    let wire = fs::read(args.next().unwrap()).unwrap();
+    assert!(width == 4 || width == 16);
+    assert!(wire.len() % (width + 1) == 0 && n > 0);
+    let mut input = Vec::with_capacity(wire.len() / (width + 1));
+    for row in wire.chunks_exact(width + 1) {
+        input.push(Prefix::new(from_octets(&row[..width]).unwrap(), row[width]).unwrap());
+    }
+    let (table, queries) = input.split_at(n);
+    assert!(!queries.is_empty());
+
+    let start = Instant::now();
+    let index = run_batch(table);
+    let nanos = start.elapsed().as_nanos();
+
+    let mut fingerprint = 0u64;
+    for q in queries {
+        let value = match index.lookup(q.addr()) {
+            Some((i, _)) => i + 1,
+            None => 0,
+        };
+        fingerprint = fingerprint.wrapping_mul(65599) ^ value as u64;
+    }
+    let node_bytes = mem::size_of::<Radix>();
+    let row_bytes = mem::size_of::<(usize, Prefix)>();
+    println!("{nanos} {node_bytes} {row_bytes} {fingerprint}");
+}

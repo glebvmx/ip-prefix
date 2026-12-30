@@ -1,0 +1,37 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌, ◌≤◌, ◌<◌
+from native.List use length, take, drop
+from native.Bool use ltb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Path use ◌≡◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from Rattle.rattler_datagram.specs.Wire use Bytes, wire, fragment_header
+
+abbrev pub template : Bytes → Bytes → Bool → ℕ → Bytes
+template header copied v4 i = cond (v4 && ltb 0 i) (take 20 header ++ copied) header
+
+-- Indexed by both the exact bytes emitted so far and the next offset.
+-- In particular no output fragment can skip, repeat or invent a span.
+pub data Cuts (header body copied : Bytes) (v4 : Bool) (link mtu id : ℕ) :
+    ℕ → List Bytes → Type 0 where
+  begin : Cuts header body copied v4 link mtu id 0 []
+  append : {off : ℕ} {frames : List Bytes} (n : ℕ) (more : Bool) (frame : Bytes)
+    → Cuts header body copied v4 link mtu id off frames
+    → 0 < n → off % 8 ≡ 0 → off + n ≤ length body
+    → (more ≡ true → n % 8 ≡ 0)
+    → (more ≡ true → off + n < length body)
+    → (more ≡ false → off + n ≡ length body)
+    → length frame ≤ mtu
+    → frame ≡ wire (fragment_header (template header copied v4 off) v4 link id off more)
+                   (drop off (take (off + n) body)) v4
+    → Cuts header body copied v4 link mtu id (off + n) (frames ++ [ frame ])
+
+pub record Split (xs : Bytes) (mtu id : ℕ) (frames : List Bytes) : Type 0 where
+  pub header : Bytes
+  pub body : Bytes
+  pub copied : Bytes
+  pub v4 : Bool
+  pub link : ℕ
+  pub partition : header ++ body ≡ xs
+  pub nonempty : 0 < length body
+  pub complete : Cuts header body copied v4 link mtu id (length body) frames

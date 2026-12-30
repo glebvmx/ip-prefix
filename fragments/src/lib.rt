@@ -124,6 +124,8 @@ pub struct Reassembly {
     ghost highest: { high ≤ length buffer },
     ghost length_bound: { end ≤ length buffer },
     ghost horizon: { end ≡ 0 ⊎ high ≤ end },
+    ghost counted: { count ≡ specs.population used },
+    ghost bounded: { specs.Below used high },
 }
 
 impl Model for Reassembly {
@@ -166,12 +168,6 @@ fn overlap(marks: &[bool]) -> bool
     marks.contains(&true)
 }
 
-fn full(marks: &[bool]) -> bool
-    ensures { result ≡ true → specs.Filled marks.now }
-{
-    !marks.contains(&false)
-}
-
 fn store(buffer: &mut [u8], used: &mut [bool], offset: usize, bytes: &[u8])
     requires memory { offset + length bytes.now ≤ length buffer.old }
     requires space { offset + length bytes.now ≤ length used.old }
@@ -180,6 +176,8 @@ fn store(buffer: &mut [u8], used: &mut [bool], offset: usize, bytes: &[u8])
     ensures flags { used.new ≡ specs.mark used.old offset (length bytes.now) }
     ensures kept { specs.Kept buffer.old used.old buffer.new used.new }
     ensures stored { specs.Stored buffer.new used.new offset bytes.now }
+    ensures coverage { specs.Covered used.old used.new offset (length bytes.now) }
+    ensures counted { specs.population used.new ≡ specs.population used.old + length bytes.now }
 {
     mark(used, offset, bytes.len());
     place(buffer, offset, bytes);
@@ -193,6 +191,8 @@ impl Reassembly {
         ensures owner { (s : specs.Slot) → result ≡ Some s → s.key ≡ key }
         ensures empty { (s : specs.Slot) → result ≡ Some s → s.count ≡ 0 }
         ensures expiry { (s : specs.Slot) → result ≡ Some s → s.deadline ≡ deadline }
+        ensures origin { (s : specs.Slot) → result ≡ Some s → (s.end ≡ 0) × (s.high ≡ 0) }
+        ensures active { (s : specs.Slot) → result ≡ Some s → s.closed ≡ false }
         ensures initial { (s : specs.Slot) → result ≡ Some s → s.used ≡ specs.zeros capacity }
         ensures limit { result ≢ None → 0 < capacity × capacity ≤ 65535 }
     {
@@ -234,21 +234,30 @@ impl Reassembly {
         true
     }
 
+    /// The counter is exact and no byte is present beyond a known end.
+    pub fn ready(&self) -> bool
+        ensures count {
+            (result ≡ true) ↔ ((self.now.closed ≡ false) × (0 < self.now.end) × (self.now.count ≡ self.now.end))
+        }
+        ensures model { (result ≡ true) ↔ specs.Ready self.now }
+    {
+        !self.closed && self.end != 0 && self.count == self.end
+    }
+
     /// Available until explicitly expired or the slot is dropped.
     pub fn payload(&self) -> Option<&[u8]>
         ensures complete { result ≢ None → self.now.count ≡ self.now.end }
         ensures nonempty { result ≢ None → 0 < self.now.end }
         ensures active { result ≢ None → self.now.closed ≡ false }
         ensures contents { (s : _) → result ≡ Some s → s.now ≡ take self.now.end self.now.buffer }
+        ensures size { (s : _) → result ≡ Some s → length s.now ≡ self.now.end }
         ensures contains_all { result ≢ None → self.now.high ≤ self.now.end }
+        ensures ready { (result ≢ None) ↔ specs.Ready self.now }
         ensures no_gaps {
             (s : _) → result ≡ Some s → (i : ℕ) → i < length s.now → specs.Occupied self.now.used i
         }
     {
-        if self.closed || self.end == 0 || self.count != self.end {
-            return None;
-        }
-        if !full(self.used.as_slice().split_at(self.end).0) { return None; }
+        if !self.ready() { return None; }
         Some(&self.buffer[..self.end])
     }
 
@@ -261,6 +270,13 @@ impl Reassembly {
         ensures isolate { result ≡ 2 → self.new ≡ self.old }
         ensures exact { result ≤ 1 → self.new.buffer ≡ specs.place self.old.buffer offset payload.now }
         ensures count { result ≤ 1 → self.new.count ≡ self.old.count + length payload.now }
+        ensures nonempty { result ≤ 1 → 0 < length payload.now }
+        ensures aligned { result ≤ 1 → offset % 8 ≡ 0 }
+        ensures more_aligned { result ≤ 1 → more ≡ true → length payload.now % 8 ≡ 0 }
+        ensures terminal {
+            result ≤ 1 → more ≡ false → (self.old.end ≡ 0) × (self.new.end ≡ offset + length payload.now)
+        }
+        ensures continuation { result ≤ 1 → more ≡ true → self.new.end ≡ self.old.end }
         ensures fresh { result ≤ 1 → now < self.old.deadline }
         ensures flow { result ≤ 1 → key ≡ self.old.key }
         ensures complete { result ≡ 1 → self.new.count ≡ self.new.end }
@@ -273,6 +289,10 @@ impl Reassembly {
         ensures marks { result ≤ 1 → self.new.used ≡ specs.mark self.old.used offset (length payload.now) }
         ensures kept { result ≤ 1 → specs.Kept self.old.buffer self.old.used self.new.buffer self.new.used }
         ensures stored { result ≤ 1 → specs.Stored self.new.buffer self.new.used offset payload.now }
+        ensures coverage { result ≤ 1 → specs.Covered self.old.used self.new.used offset (length payload.now) }
+        ensures counted { result ≤ 1 → self.new.count ≡ specs.population self.new.used }
+        ensures bounded { result ≤ 1 → specs.Below self.new.used self.new.high }
+        ensures ready { result ≤ 1 → ((result ≡ 1) ↔ specs.Ready self.new) }
         ensures released { 3 ≤ result → result ≤ 5 → self.new.buffer ≡ [] }
         ensures reset { 3 ≤ result → result ≤ 5 → self.new.used ≡ [] }
         ensures closed { 3 ≤ result → result ≤ 5 → self.new.closed ≡ true }
@@ -305,6 +325,6 @@ impl Reassembly {
         if end > self.high { self.high = end; }
         store(self.buffer.as_mut_slice(), self.used.as_mut_slice(), offset, payload);
         self.count += n;
-        if self.count == self.end { Status::Complete } else { Status::Pending }
+        if self.ready() { Status::Complete } else { Status::Pending }
     }
 }

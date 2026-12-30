@@ -103,3 +103,10 @@ the input, prefix table and live index. The prefix stride alone cannot
 measure index memory. Million-row batches have eight queries, so small
 indexed latencies are sensitive to clock and cache effects. Results
 come from a shared host. They should not be used as latency guarantees.
+
+## Building the index
+
+[Construction measurements and node packing](construction/README.md)
+reuse all 16 indexed fixtures. They isolate the cost of `Radix::new`
+from query execution. The separate experiment leaves the 0.2 lookup
+measurements, runner and input hashes unchanged.

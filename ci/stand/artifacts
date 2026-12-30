@@ -25,3 +25,5 @@ radix/rattler_radix.theorem
 radix/rattler_radix.typing
 fragments/check/fragment_check.theorem
 fragments/check/fragment_check.verdict
+bench_rt/construction/construction.theorem
+bench_rt/construction/construction.verdict

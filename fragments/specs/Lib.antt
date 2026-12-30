@@ -1,8 +1,11 @@
 -- SPDX-License-Identifier: Apache-2.0
 pub mod Store
+pub mod Count
+pub from Count use *
 pub from Store use *
-from Prim.Native.Nat use ℕ
-from std.Bool use Bool
+from Prim.Native.Nat use ℕ, ◌<◌
+from std.Bool use Bool, false
+from std.Path use ◌≡◌
 from std.Logic use ◌⊎◌
 from std.List use List
 
@@ -29,3 +32,6 @@ pub record Slot : Type 0 where
   pub high : ℕ
   pub end : ℕ
   pub closed : Bool
+
+abbrev pub Ready : Slot → Type 0
+Ready s = (s.closed ≡ false) × (0 < s.end) × Gapless s.used s.end

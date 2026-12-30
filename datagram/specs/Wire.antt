@@ -1,0 +1,139 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌≤◌, ◌<◌, bit_and, bit_or
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use Bool, true, false, cond
+from std.Path use ◌≡◌
+from native.List use length, take, drop, get_or, get_elem?
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from Rattle.core.specs.Sequences.Slice use set
+from Rattle.rattler_forward.specs use raw, checked
+from Rattle.rattler_fragments.specs use Key
+pub from Rattle.std.specs.System.NetRanges use is_v4
+from native.Bool use eqb
+from std.Bool use not, ◌||◌
+from std.Option use some
+from Rattle.rattler_packet.specs use Extent
+from Rattle.std.specs.System.Net use of_octets
+from std.Logic use inl, inr, ◌⊎◌
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+abbrev pub put16 : Bytes → ℕ → ℕ → Bytes
+put16 h i word = take i h ++ (big_endian 2 word ++ drop 2 (drop i h))
+
+abbrev pub v4_header : Bytes → ℕ → Bytes
+v4_header h n =
+    let version = set h 0 (64 + length h / 4) in
+    let size = put16 version 2 (length h + n) in
+    let zero = set (set size 10 0) 11 0 in
+    put16 zero 10 (checked (raw true zero))
+
+abbrev pub wire : Bytes → Bytes → Bool → Bytes
+wire h body v4 = cond v4 (v4_header h (length body))
+    (put16 h 4 (length h + length body - 40)) ++ body
+
+pub record Fragment : Type 0 where
+  pub key : Key
+  pub offset : ℕ
+  pub more : Bool
+  pub bytes : Bytes
+  pub base : Bytes
+  pub link : ℕ
+  pub next : ℕ
+
+abbrev pub byte : Bytes → ℕ → ℕ
+byte xs i = get_or xs i 0
+
+abbrev pub word : Bytes → ℕ → ℕ
+word xs i = of_big_endian [ byte xs i, byte xs (i + 1) ]
+
+abbrev pub identifier : Bytes → ℕ → ℕ
+identifier xs i = of_big_endian [ byte xs i, byte xs (i + 1), byte xs (i + 2), byte xs (i + 3) ]
+
+-- An IPv6 link must be reached by following real extension extents.
+-- The offset points to the preceding Next Header field.
+pub data Chain (xs : Bytes) : ℕ → ℕ → Bytes → Type 0 where
+    base6 : (h : Bytes) {next : ℕ} {tail : Bytes}
+        → length h ≡ 40 → xs ≡ h ++ tail → get_elem? xs 6 ≡ some next
+        → Chain xs 6 next tail
+    hop6 : {link kind next : ℕ} {rest tail : Bytes} (chunk : Bytes)
+        → Chain xs link kind rest → (kind ≡ 44 → ⊥) → Extent kind rest (length chunk)
+        → rest ≡ chunk ++ tail → 8 ≤ length chunk → get_elem? chunk 0 ≡ some next
+        → Chain xs (length xs - length rest) next tail
+
+pub record Reached (xs : Bytes) (f : Fragment) : Type 0 where
+    pub suffix : Bytes
+    pub chain : Chain xs f.link 44 suffix
+    pub at : length f.base ≡ length xs - length suffix
+
+abbrev pub Ihl : Bytes → Bytes → Type 0
+Ihl xs h = (20 ≤ length h) × (length h ≤ 60) × (length h % 4 ≡ 0)
+        × (get_elem? xs 0 ≡ some (64 + length h / 4))
+
+abbrev pub First6 : Bytes → Bytes → Bytes → ℕ → Type 0
+First6 xs h payload next =
+    (length h ≡ 40) × (xs ≡ h ++ payload) × (get_elem? xs 6 ≡ some next)
+
+abbrev pub Layout4 : Bytes → Fragment → Type 0
+Layout4 xs f =
+    let flags = word xs 6 in
+    Ihl xs f.base × (xs ≡ f.base ++ f.bytes) × (checked (raw true f.base) ≡ 0)
+    × (f.key.id ≡ word xs 4) × (f.offset ≡ bit_and flags 8191 * 8)
+    × (f.more ≡ not (eqb (bit_and flags 8192) 0))
+    × (f.key.protocol ≡ f.next) × (f.next ≡ byte xs 9)
+
+abbrev pub Layout6 : Bytes → Fragment → Type 0
+Layout6 xs f =
+    let i = length f.base in
+    let flags = word xs (i + 2) in
+    Reached xs f × (40 ≤ i) × (i + 8 ≤ length xs) × (f.link < i) × (byte xs f.link ≡ 44)
+    × (f.base ≡ take i xs) × (f.bytes ≡ drop (i + 8) xs)
+    × (f.key.id ≡ identifier xs (i + 4)) × (f.offset ≡ bit_and flags 65528)
+    × (f.more ≡ not (eqb (bit_and flags 1) 0))
+    × (f.key.protocol ≡ f.next) × (f.next ≡ byte xs i)
+
+abbrev pub Layout : Bytes → Fragment → Type 0
+Layout xs f = ((is_v4 f.key.src ≡ true) × Layout4 xs f)
+             ⊎ ((is_v4 f.key.src ≡ false) × Layout6 xs f)
+
+abbrev pub Endpoints : Bytes → Key → Type 0
+Endpoints xs k =
+    ((k.src ≡ inl (of_octets (drop 12 (take 16 xs))))
+      × (k.dst ≡ inl (of_octets (drop 16 (take 20 xs)))))
+    ⊎ ((k.src ≡ inr (of_octets (drop 8 (take 24 xs))))
+      × (k.dst ≡ inr (of_octets (drop 24 (take 40 xs)))))
+
+pub record Meta : Type 0 where
+    pub header : Bytes
+    pub ce : Bool
+    pub plain : Bool
+    pub ect : Bool
+
+abbrev pub empty : Meta
+empty = record { header = []; ce = false; plain = false; ect = false }
+
+abbrev pub mask : Bool → ℕ
+mask v4 = cond v4 3 48
+
+abbrev pub restore : Bool → Fragment → Bytes
+restore v4 f = cond v4 (set (set f.base 6 0) 7 0) (set f.base f.link f.next)
+
+abbrev pub update : Meta → Bool → Bytes → Fragment → Meta
+update m v4 xs f =
+    let code = bit_and (byte xs 1) (mask v4) in
+    record {
+        header = cond (eqb f.offset 0) (restore v4 f) m.header;
+        ce = m.ce || eqb code (mask v4);
+        plain = m.plain || eqb code 0;
+        ect = m.ect || not (eqb code 0)
+    }
+
+abbrev pub adjusted : Meta → Bool → Bytes
+adjusted m v4 = cond m.ce (set m.header 1 (bit_or (byte m.header 1) (mask v4))) m.header
+
+abbrev pub fragment_header : Bytes → Bool → ℕ → ℕ → ℕ → Bool → Bytes
+fragment_header h v4 link id offset more = cond v4
+    (put16 (put16 h 4 id) 6 (bit_or (offset / 8) (cond more 8192 0)))
+    ((((set h link 44 ++ [ byte h link ]) ++ [ 0 ])
+        ++ big_endian 2 (bit_or offset (cond more 1 0))) ++ big_endian 4 id)

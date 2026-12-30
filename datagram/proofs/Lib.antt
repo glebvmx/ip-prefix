@@ -1,2 +1,61 @@
 -- SPDX-License-Identifier: Apache-2.0
+pub mod Unique
+pub mod Send
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+use Rattle.rattler_datagram.crate.needs as goals
+from native.List use get_elem?-eq-get_or
+from Prim.Native.Nat use ◌≤◌
+from Rattle.rattler_datagram.specs use start, step, finish, base6, hop6
+
+pub byte-returns {𝓁} : goals.byte-returns-goal {𝓁}
+byte-returns h = grind_qf (get_elem?-eq-get_or h.args.xs.now 0 {n = h.args.i} h.requires)
+
+pub reassemble-loop-datagram-preserved {𝓁} : goals.reassemble-loop-datagram-preserved-goal {𝓁}
+reassemble-loop-datagram-preserved h =
+    let loop = h.loop-datagram in
+    let e = h.insert.ensures in
+    let ok : h.insert.result ≤ 1 = grind_qf in
+    let f = h.in_ok-f.field-0 in
+    let xs = h.in-Some-next.field-0.now in
+    step h.args.batch.now xs h.borrow-next.new loop.slot h.borrow-insert.new
+      loop.meta h.borrow-observe.new h.is_ipv4-v4.result f grind_qf
+      (grind_qf (h.decode-f.ensures.layout f h.in_ok-f.is))
+      (grind_qf (h.decode-f.ensures.flow f h.in_ok-f.is))
+      (grind_qf (e.flow ok)) e.owner (grind_qf (e.nonempty ok)) (grind_qf (e.aligned ok))
+      (grind_qf (e.more_aligned ok)) (grind_qf (e.marks_fit ok))
+      (grind_qf (e.distinct ok)) (grind_qf (e.terminal ok)) (grind_qf (e.continuation ok))
+      (grind_qf (e.marks ok)) (e.previous ok) (grind_qf (e.current ok))
+      (e.kept ok) (grind_qf (e.stored ok)) grind_qf grind_qf
+
+pub reassemble-returns-clause-exact {𝓁} : goals.reassemble-returns-clause-exact-goal {𝓁}
+reassemble-returns-clause-exact h out success =
+    let loop = h.loop-datagram in
+    let body = h.in-Some-payload.field-0 in
+    let p = h.payload-body.ensures in
+    finish h.args.batch.now loop.slot loop.meta h.is_ipv4-v4.result body.now out
+        grind_qf (p.nonempty grind_qf) (p.size body h.in-Some-payload.is)
+        (p.contains_all grind_qf) (p.contents body h.in-Some-payload.is)
+        (p.ready.0 grind_qf).2 (h.emit.ensures.bytes out success) (h.emit.ensures.size out success)
+
+pub part-loop-protocol-init {𝓁} : goals.part-loop-protocol-init-goal {𝓁}
+part-loop-protocol-init h initial =
+    rw (h.next_header-protocol.ensures.value, h.payload-rest.ensures.value)
+        (base6 h.args.p.header.now initial.0 initial.1 initial.2)
+
+pub part-loop-protocol-preserved {𝓁} : goals.part-loop-protocol-preserved-goal {𝓁}
+part-loop-protocol-preserved h initial =
+    let e = h.in-Some-extension.field-0 in
+    let spec = h.extension.ensures in
+    rw (h.at.is, h.len-in-Some-3.ensures.value, h.len-in-Some-4.ensures.value, h.wire-raw.ensures.value)
+       (hop6 e.bytes.now (h.loop-protocol.invariant initial) h.if-protocol-eq44.is
+         (spec.extent e grind_qf) (spec.bytes e grind_qf) (spec.minimum e grind_qf) (spec.prefix e grind_qf))
+
+pub reassemble-loop-datagram-init {𝓁} : goals.reassemble-loop-datagram-init-goal {𝓁}
+reassemble-loop-datagram-init h =
+    let s = h.in-Some-new.field-0 in
+    let created = h.in-Some-new.is in
+    let fresh = start h.args.batch.now s h.is_ipv4-v4.result h.if-v4.value grind
+        (h.new-slot.ensures.initial s created) (h.new-slot.ensures.origin s created).0 in
+    grind_qf fresh

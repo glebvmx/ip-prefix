@@ -1,0 +1,35 @@
+-- SPDX-License-Identifier: Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod Send ⦃this_target : ThisTarget⦄ where
+use Rattle.rattler_datagram.crate.needs as goals
+from Rattle.rattler_datagram.specs.Send use begin, append
+from native.List use take-append-drop, length-drop, length-take_of_le, take
+
+pub fragment-loop-offset-init {𝓁} : goals.fragment-loop-offset-init-goal {𝓁}
+fragment-loop-offset-init h = (grind_qf, rw h.new-packets.ensures.value begin)
+
+pub fragment-loop-offset-preserved {𝓁} : goals.fragment-loop-offset-preserved-goal {𝓁}
+fragment-loop-offset-preserved h =
+    let p = h.fields_of-piece in
+    let prev = h.loop-offset in
+    let frame = h.in_ok-finish.field-0 in
+    let body = h.in-Some.field-0.1.now in
+    let end = h.end.result in
+    let span = length-take_of_le end body (grind (h.next_piece-piece.ensures.bound h.in-Some-next_piece.field-0 h.in-Some-next_piece.is)) in
+    let tail = length-drop prev.offset (take end body) in
+    (grind, rw (h.push.ensures.value, h.end.is)
+        (append p.len p.more frame prev.invariant.1
+          grind grind grind grind grind grind
+          (grind_qf (span, tail, h.next_piece-piece.ensures.fit h.in-Some-next_piece.field-0 h.in-Some-next_piece.is,
+                     h.finish.ensures.size frame h.in_ok-finish.is, h.mark_fragment.ensures.size grind_qf)) grind))
+
+pub fragment-returns-clause-split {𝓁} : goals.fragment-returns-clause-split-goal {𝓁}
+fragment-returns-clause-split h frames success =
+    let prev = h.loop-offset in
+    let input = h.in-Some.field-0 in
+    record {
+      header = input.0.now; body = input.1.now; copied = h.in_ok-copied.field-0;
+      v4 = h.is_ipv4-v4.result; link = h.if-v4.value-field-0;
+      partition = grind_qf (take-append-drop h.if-v4.value-field-1 h.args.raw.now);
+      nonempty = grind_qf; complete = grind_qf
+    }

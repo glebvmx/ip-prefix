@@ -46,17 +46,21 @@ Follow [the verification procedure](ci/README.md). The required run checks
 library contracts, theorem and typing, executable verdict equality and
 the absence of nonempty axiom reports. It includes a passing control, an
 invalid IPv4 /33 membership postcondition and a false IPv6 /65 equality.
-An unrelated error, timeout or missing proof blocks acceptance. A hosted
+Two additional controls change the IPv6 Hop Limit and invert CE propagation in temporary copies. Both must fail their specific generated goals. An unrelated error, timeout or missing proof blocks acceptance. A hosted
 Go check alone supplies no AnTT result.
 
-## Packet and route proofs in 0.2
+## Packet and route proofs through 0.3
 
 | Scope | Checked fact | Remaining test boundary |
 |---|---|---|
-| [Packet codec](packet/src/lib.rt) | On a successful parse, the borrowed wire value equals the input and header and payload lengths sum to its length. `emit_into` succeeds exactly for an equal-sized buffer, writes those bytes and preserves the buffer on rejection. These postconditions compose to give a lossless parse and emit round trip. | Completeness of acceptance for a given RFC grammar and construction of new headers by `build` are differential tests. |
+| [Packet codec](packet/src/lib.rt) | On a successful parse, the borrowed wire value equals the input and header and payload lengths sum to its length. `emit_into` succeeds exactly for an equal-sized buffer, writes those bytes and preserves the buffer on rejection. These postconditions compose to give a lossless parse and emit round trip. | Arbitrary RFC grammars and semantic processing of individual option types are outside the parser contract. |
+| [Builder](packet/README.md) | `Serialized` fixes every byte of IPv4 and IPv6. [Round](packet/proofs/Round.antt) proves the admissibility criterion, valid IPv4 checksum with options, parser acceptance and field recovery on typed inputs. | Upper-layer validation, jumbograms and transport checksums are outside the builder. |
 | [Forwarding](forward/README.md) | `checksum` refines a folded, alternating byte sum. `replace_aligned` proves equivalence to recomputing after one aligned replacement when the unchanged sum is positive. `decrement` selects expiry or a positive lower counter. `forward` preserves length and leaves input unchanged on errors. | Correct field selection and recomputed header bytes after TTL mutation are tested. No general all-zero equivalence is claimed. |
 | [Chain walk](packet/proofs/Invariants.antt) | Each extension consumes at least eight bytes. The two lengths partition the input size. Count stays within budget. Strict suffix measures prove termination of the walk and both option loops. | Classification, order, malformed option handling and opaque terminals have differential coverage. |
-| [Flow slots](fragments/README.md) | Checked bounds, progress and alignment of planned spans. Accepted bytes and previous marks are preserved. Foreign keys cannot change the slot. Fixed deadline and cleanup contracts. A returned payload has no unoccupied positions. | Counting every set bit, signaling completion, and complete wire-level fragmentation and reconstruction are tested. The [adapter](datagram/src/lib.rt) requires `never_panics`. |
+| [Flow slots](fragments/README.md) | Checked bounds, progress and alignment of planned spans. Accepted bytes and previous marks are preserved. Foreign keys cannot change the slot. Fixed deadline and cleanup contracts. A returned payload has no unoccupied positions. | Live identity uniqueness, resource policy and expiration scheduling belong to the caller. |
+| [Readiness](fragments/specs/Count.antt) | The counter equals the population of the marks. For an active slot with known end, completion is equivalent to full coverage. | Runtime and space costs are observations. |
+| [Source fragmentation](datagram/specs/Send.antt) | `Split` partitions the input. `Cuts` accounts for every emitted frame, its MTU bound, offsets, flags and exact serialization given the split and option template. | Selection of the split point, option-copy policy and transport-specific minimum sizes have wire tests. |
+| [Batch assembly](datagram/README.md) | `reassemble` is total. Every success satisfies `Assembled` over the original list. [Unique](datagram/proofs/Unique.antt) proves exactly one contribution at every payload position. The result includes the reconstructed header, length, CE handling and IPv4 checksum calculation. | Universal acceptance of all valid RFC inputs, including all permutations of sender output, is outside the theorem. |
 | [Radix](radix/README.md) | `equivalence` composes constructor, lookup and reference contracts. The result is the same optional pair for every table and query, including duplicates, host bits, misses and mapped inputs. Lookup is total. | No unconditional termination proof for construction or destruction. Space and runtime are measurements. |
 
 The [external consumer](examples/src/main.rt) exercises both families from

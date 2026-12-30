@@ -97,14 +97,16 @@ Later IPv4 fragments carry copied options with fresh padding. IPv6
 repeats headers through Routing, or Hop-by-Hop alone if present without
 Routing. The previous Next Header field points to Fragment. The split
 keeps the complete extension chain and known upper-layer headers in
-fragment zero. TCP, UDP and ICMPv6 header sizes are checked. For other
+fragment zero. The first-fragment checks cover TCP, UDP, ICMPv6,
+UDP-Lite, SCTP common headers and DCCP Data Offset. For other
 protocols the caller must enforce the required boundary. Refragmentation
 and atomic IPv6 fragments are excluded from reassembly.
 
 A streaming caller selects a bounded flow slot and deadline. An accepted
 range marks its bytes once. Overlap discards the matching slot. Key
-mismatch leaves it unchanged. A completed payload is exposed only after
-checking every occupancy mark. The synchronous batch helper accepts up
+mismatch leaves it unchanged. AnTT relates the counter to the number of occupied bytes.
+The constant-time readiness test therefore replaces a second pass over
+the occupancy map. The synchronous batch helper accepts up
 to 8,192 fragments and builds the final header from offset zero. It
 checks lengths again and recomputes the IPv4 checksum. This API owns no
 global flow state, clock, eviction queue or network I/O.

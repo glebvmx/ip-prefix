@@ -1,0 +1,102 @@
+-- SPDX-License-Identifier: Apache-2.0
+pub mod Options
+pub from Options use options
+pub from native.List use get_elem?
+from Prim.Native.Nat use ℕ, ◌+◌, ◌/◌, ◌*◌, ◌%◌, ◌≤◌, ◌-◌
+from Rattle.core.specs.Numbers.Bits use big_endian
+from Rattle.std.specs.System.Net use of_octets
+from Rattle.rattler_ip.specs.Network use Addr
+from Rattle.rattler_forward.specs use raw, checked
+from native.List use drop, length, take
+from std.Bool use true
+from std.Option use some
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌
+from std.Logic use inl, inr, ◌⊎◌
+
+abbrev pub Octets : Type 0
+Octets = List ℕ
+
+abbrev pub field16 : Octets → ℕ → ℕ → Type 0
+field16 bs start n =
+    (get_elem? bs start ≡ get_elem? (big_endian 2 n) 0)
+    × (get_elem? bs (start + 1) ≡ get_elem? (big_endian 2 n) 1)
+
+abbrev pub View : Octets → Octets → Octets → Addr → Addr → ℕ → ℕ → Type 0
+View bs hdr opts src dst ttl proto =
+    ((src ≡ inl (of_octets (drop 12 (take 16 bs))))
+     × (dst ≡ inl (of_octets (drop 16 (take 20 bs))))
+     × (20 ≤ length hdr) × (length hdr ≤ 60)
+     × (length hdr % 4 ≡ 0) × (get_elem? bs 0 ≡ some (64 + length hdr / 4))
+     × (length bs ≤ 65535) × (field16 bs 2 (length bs))
+     × (opts ≡ drop 20 hdr) × (options opts ≡ true)
+     × (get_elem? bs 8 ≡ some ttl) × (get_elem? bs 9 ≡ some proto))
+    ⊎
+    ((src ≡ inr (of_octets (drop 8 (take 24 bs))))
+     × (dst ≡ inr (of_octets (drop 24 (take 40 bs))))
+     × (length hdr ≡ 40) × (opts ≡ [])
+     × ((first : ℕ) → get_elem? bs 0 ≡ some first → first / 16 ≡ 6)
+     × (length bs ≤ 65575) × (field16 bs 4 (length bs - 40))
+     × (get_elem? bs 7 ≡ some ttl) × (get_elem? bs 6 ≡ some proto))
+
+-- Wire order. Addresses are represented by their unsigned integer values.
+abbrev pub header4 : ℕ → ℕ → ℕ → ℕ → Octets → ℕ → ℕ → Octets
+header4 src dst hops proto opts bytes check =
+    [ 69 + length opts / 4, 0 ] ++ big_endian 2 (20 + length opts + bytes)
+    ++ [ 0, 0, 0, 0, hops, proto ] ++ big_endian 2 check
+    ++ big_endian 4 src ++ big_endian 4 dst ++ opts
+
+abbrev pub wire4 : ℕ → ℕ → ℕ → ℕ → Octets → Octets → Octets
+wire4 src dst hops proto opts body =
+    let empty = header4 src dst hops proto opts (length body) 0 in
+    let check = checked (raw true empty) in
+    header4 src dst hops proto opts (length body) check ++ body
+
+abbrev pub wire6 : ℕ → ℕ → ℕ → ℕ → Octets → Octets
+wire6 src dst hops proto body =
+    [ 96, 0, 0, 0 ] ++ big_endian 2 (length body) ++ [ proto, hops ]
+    ++ big_endian 16 src ++ big_endian 16 dst ++ body
+
+abbrev pub Serialized : Addr → Addr → ℕ → ℕ → Octets → Octets → Octets → Type 0
+Serialized (inl src) (inl dst) hops proto opts body out =
+    (length opts ≤ 40) × (length opts % 4 ≡ 0) × (options opts ≡ true)
+    × (length out ≡ 20 + length opts + length body) × (length out ≤ 65535)
+    × (out ≡ wire4 src dst hops proto opts body)
+Serialized (inr src) (inr dst) hops proto opts body out =
+    (opts ≡ []) × (length body ≤ 65535) × (length out ≡ 40 + length body)
+    × (out ≡ wire6 src dst hops proto body)
+Serialized (inl _) (inr _) _ _ _ _ _ = ⊥
+Serialized (inr _) (inl _) _ _ _ _ _ = ⊥
+
+abbrev pub Admissible : Addr → Addr → Octets → Octets → Type 0
+Admissible (inl _) (inl _) opts body =
+   (length opts ≤ 40) × (length opts % 4 ≡ 0) × (options opts ≡ true)
+   × (20 + length opts + length body ≤ 65535)
+Admissible (inr _) (inr _) opts body = (opts ≡ []) × (length body ≤ 65535)
+Admissible (inl _) (inr _) _ _ = ⊥
+Admissible (inr _) (inl _) _ _ = ⊥
+
+-- Framing criteria for the base parser. An IPv4 checksum is checked
+-- separately, so a checksum error does not exclude a successful parse.
+abbrev pub Frame4 : Octets → ℕ → Type 0
+Frame4 bs n =
+    (20 ≤ n) × (n ≤ 60) × (n % 4 ≡ 0)
+    × (n ≤ length bs) × (length bs ≤ 65535)
+    × (get_elem? bs 0 ≡ some (64 + n / 4))
+    × field16 bs 2 (length bs) × (options (drop 20 (take n bs)) ≡ true)
+
+abbrev pub Frame6 : Octets → ℕ → Type 0
+Frame6 bs first =
+    (40 ≤ length bs) × (length bs ≤ 65575)
+    × (get_elem? bs 0 ≡ some first) × (first / 16 ≡ 6)
+    × field16 bs 4 (length bs - 40)
+
+-- The second byte of a Fragment header is reserved. Other extensions
+-- express their extent in units of eight bytes or (for AH) four bytes.
+abbrev pub Extent : ℕ → Octets → ℕ → Type 0
+Extent kind xs size =
+    ((kind ≡ 44) × (size ≡ 8))
+    ⊎ (((kind ≡ 0) ⊎ (kind ≡ 43) ⊎ (kind ≡ 60))
+         × ((n : ℕ) → get_elem? xs 1 ≡ some n → size ≡ (n + 1) * 8))
+    ⊎ ((kind ≡ 51) × ((n : ℕ) → get_elem? xs 1 ≡ some n →
+         (1 ≤ n) × (n % 2 ≡ 0) × (size ≡ (n + 2) * 4)))

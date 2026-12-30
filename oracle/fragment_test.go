@@ -5,6 +5,7 @@ package oracle
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"slices"
 	"testing"
 )
@@ -66,6 +67,10 @@ func (c fragmentCase) reference() (input, output []byte, parts [][]byte) {
 	if c.proto == 17 {
 		binary.BigEndian.PutUint16(payload[4:], uint16(len(payload)))
 	}
+	return c.referencePayload(payload)
+}
+
+func (c fragmentCase) referencePayload(payload []byte) (input, output []byte, parts [][]byte) {
 	input = c.packet(c.proto, payload)
 	output = bytes.Clone(input)
 	if !c.v6 {
@@ -271,6 +276,86 @@ func TestDriverFirstFragment(t *testing.T) {
 	d.check(t, opReassemble, fragmentFrames(atomic), 1, nil)
 }
 
+func TestDriverIPv6UpperBoundaries(t *testing.T) {
+	d := startDriver(t)
+	// Place an eight-byte Destination Options header in the fragmentable
+	// part. An eight-byte first piece then has zero upper-layer bytes.
+	check := func(t *testing.T, proto byte, upper []byte, room int, valid bool) {
+		t.Helper()
+		body := append([]byte{proto, 0, 0, 0, 0, 0, 0, 0}, upper...)
+		tc := fragmentCase{v6: true, proto: 60, mtu: 48 + room, id: 0x11223344}
+		in, out, parts := tc.referencePayload(body)
+		if len(in) <= tc.mtu || len(parts) < 2 {
+			t.Fatal("fixture needs an oversized datagram")
+		}
+		frames := fragmentFrames(parts...)
+		status := byte(0)
+		if !valid {
+			status, frames, out = 1, nil, nil
+		}
+		d.check(t, opFragment, fragmentRequest(tc.mtu, tc.id, in), status, frames)
+		d.check(t, opReassemble, fragmentFrames(parts...), status, out)
+		slices.Reverse(parts)
+		d.check(t, opReassemble, fragmentFrames(parts...), status, out)
+	}
+
+	// Non-final pieces round down to eight bytes. The first piece must
+	// still contain the complete upper header after that rounding.
+	boundary := func(t *testing.T, proto byte, header int, upper []byte) {
+		t.Helper()
+		room := 8 + (header+7)/8*8
+		check(t, proto, upper, room-1, false)
+		check(t, proto, upper, room, true)
+		check(t, proto, upper, room+7, true)
+	}
+	t.Run("UDP-Lite", func(t *testing.T) { boundary(t, 136, 8, make([]byte, 40)) })
+	t.Run("SCTP", func(t *testing.T) { boundary(t, 132, 12, make([]byte, 40)) })
+
+	// RFC 4340 sections 5–5.7. Data Offset counts 32-bit words.
+	// The generic header may be followed by an acknowledgement number,
+	// a service code or reset details. Zero means an invalid Type/X pair.
+	minWords := [2][16]byte{
+		{0, 0, 3, 4, 4},
+		{5, 7, 4, 6, 6, 6, 6, 7, 6, 6},
+	}
+	dccp := func(words, typeX byte, size int) []byte {
+		b := make([]byte, size)
+		b[4] = words
+		b[8] = typeX
+		return b
+	}
+	for x, minima := range minWords {
+		for kind, words := range minima {
+			t.Run(fmt.Sprintf("DCCP-type%d-X%d", kind, x), func(t *testing.T) {
+				typeX := byte(2*kind + x)
+				if words == 0 {
+					check(t, 33, dccp(8, typeX, 64), 40, false)
+					return
+				}
+				check(t, 33, dccp(words-1, typeX, 64), 40, false)
+				boundary(t, 33, int(words)*4, dccp(words, typeX, 64))
+				// Receivers ignore the three reserved high bits.
+				check(t, 33, dccp(words, typeX|0xe0, 64), 40, true)
+			})
+		}
+	}
+	t.Run("DCCP-options", func(t *testing.T) {
+		boundary(t, 33, 20, dccp(5, 4, 56))
+		boundary(t, 33, 28, dccp(7, 5, 56))
+		boundary(t, 33, 1020, dccp(255, 5, 1056))
+	})
+	t.Run("DCCP-invalid-offset", func(t *testing.T) {
+		for _, words := range []byte{0, 1, 11, 255} {
+			check(t, 33, dccp(words, 4, 40), 24, false)
+		}
+	})
+	// ESP and experimental values are opaque. An invalid DCCP offset
+	// has no significance here, even with no bytes after the option.
+	for _, proto := range []byte{50, 253, 254} {
+		check(t, proto, dccp(0, 5, 40), 8, true)
+	}
+}
+
 func TestDriverFragmentECN(t *testing.T) {
 	d := startDriver(t)
 	for _, tc := range []fragmentCase{
@@ -310,5 +395,31 @@ func TestDriverFragmentECN(t *testing.T) {
 				d.check(t, opReassemble, in, status, expected)
 			}
 		}
+	}
+}
+
+// Stress the maximum fragment count, including the highest legal IPv6
+// offset. The stride visits every slot exactly once before wrapping.
+func TestDriverFullBatch(t *testing.T) {
+	d := startDriver(t)
+	for _, tc := range []fragmentCase{
+		{proto: 253, mtu: 28, size: 65515, id: 0xffff},
+		{v6: true, proto: 253, mtu: 56, size: 65535, id: 0xffffffff},
+	} {
+		in, out, parts := tc.reference()
+		d.check(t, opFragment, fragmentRequest(tc.mtu, tc.id, in), 0, fragmentFrames(parts...))
+		if tc.v6 && len(parts) != 8192 {
+			t.Fatal("expected a full IPv6 batch")
+		}
+		// Both 8190 and 8192 are coprime with 257.
+		order := make([][]byte, len(parts))
+		for i := range order {
+			order[i] = parts[(len(parts)-1+257*i)%len(parts)]
+		}
+		d.check(t, opReassemble, fragmentFrames(order...), 0, out)
+		d.check(t, opReassemble, fragmentFrames(order[:len(order)-1]...), 1, nil)
+		d.check(t, opReassemble, fragmentFrames(append(order, order[0])...), 1, nil)
+		order[len(order)/2] = order[0]
+		d.check(t, opReassemble, fragmentFrames(order...), 1, nil)
 	}
 }

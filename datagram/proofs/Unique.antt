@@ -1,0 +1,71 @@
+-- SPDX-License-Identifier: Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod Unique ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb
+from native.List use length, drop, get_or, get_or-drop, get_or-take, length-drop, length-take_of_le
+from std.Bool use Bool, true, false, cond, ◌&&◌, false≢true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from Rattle.rattler_fragments.specs use Key, mark, none_occupied, kept, stored, coverage
+from Rattle.rattler_datagram.specs use Bytes, Meta, Fragment, Piece, Assembled, Cover, emit, consume
+
+-- Count the actual fragment intervals containing i, independently of the
+-- marks or the reassembler's byte count. Cover consumes one frame per step.
+abbrev pub contributes : Fragment → ℕ → ℕ
+contributes f i = cond (leb f.offset i && ltb i (f.offset + length f.bytes)) 1 0
+
+abbrev pub claims : {batch : List Bytes} {k : Key} {seen : List Bool} {end : ℕ}
+    {m : Meta} {body out : Bytes} → (i : ℕ) → Cover batch k seen end m body out → ℕ
+claims i (emit _ _ _ _ _) = 0
+claims i (consume f _ _ rest) = contributes f i + claims i rest
+
+abbrev marked : List Bool → ℕ → ℕ
+marked seen i = cond (get_or seen i false) 1 0
+
+bits_eq : (a b : Bool) → (a ≡ true → b ≡ true) → (b ≡ true → a ≡ true) → a ≡ b
+bits_eq true b forward _ = sym (forward refl)
+bits_eq false true _ backward = absurd (false≢true (backward refl))
+bits_eq false false _ _ = refl
+
+balance : {xs : Bytes} {k : Key} {seen : List Bool} {end next : ℕ} {body : Bytes}
+    (f : Fragment) → Piece xs k seen end next f body → (i : ℕ)
+    → marked seen i + contributes f i ≡ marked (mark seen f.offset (length f.bytes)) i
+balance {seen = seen} {body = body} f p i =
+  elim (order i f.offset (length f.bytes)) [
+    inl out ↦
+      let h = kept body seen f.offset f.bytes (omega only p.content.0) p.fits p.disjoint in
+      let same = bits_eq (get_or seen i false) (get_or (mark seen f.offset (length f.bytes)) i false)
+         (λ prev. (h i prev).0) (λ occ. elim (coverage seen f.offset (length f.bytes) p.fits i occ) [
+             inl prev ↦ prev
+           | inr hit ↦ absurd (omega only (out, hit))
+         ]) in
+      grind_qf (same, out)
+  | inr within ↦
+    let n = length f.bytes in
+    let j = i - f.offset in
+    let index : f.offset + j ≡ i = omega only within in
+    let len = length-take_of_le n (drop f.offset seen) (omega only (p.fits, length-drop f.offset seen)) in
+    let free = p.disjoint j (omega only (within, len)) in
+    let at = get_or-take n (drop f.offset seen) j false (omega only within)
+        ∙ get_or-drop f.offset seen j false ∙ ap (λ h. get_or seen h false) index in
+    let old = sym at ∙ free in
+    let wrote = (stored body seen f.offset f.bytes (omega only p.content.0) (omega only p.fits)
+          j (omega only within)).0 in
+    grind_qf (old, wrote, index, within)
+  ]
+  where
+    order : (i off n : ℕ) → ((i < off) ⊎ (off + n ≤ i)) ⊎ ((off ≤ i) × (i < off + n))
+    order i off n = omega
+
+-- At every suffix, bytes already present exclude any further contribution.
+balance_suffix : {batch : List Bytes} {k : Key} {seen : List Bool} {end : ℕ}
+    {m : Meta} {body out : Bytes} (i : ℕ) (c : Cover batch k seen end m body out)
+    → i < length body → marked seen i + claims i c ≡ 1
+balance_suffix i (emit _ size full _ _) fit = grind_qf (full i (omega only (size, fit)))
+balance_suffix i (consume f p _ rest) fit = omega only (balance f p i, balance_suffix i rest fit)
+
+pub unique : {batch : List Bytes} {out : Bytes} (a : Assembled batch out) (i : ℕ)
+    → i < length a.body → claims i a.exact ≡ 1
+unique a i fit = grind_qf (balance_suffix i a.exact fit, none_occupied a.capacity i)

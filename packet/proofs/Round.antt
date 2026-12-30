@@ -1,0 +1,75 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌^◌, ◌<◌, ◌/◌
+from native.List use length, take, take_left, drop_left
+from Rattle.core.specs.Numbers.Bits use big_endian
+from Rattle.rattler_ip.specs.Network use Addr, number, width
+from Rattle.rattler_forward.specs use checked, raw
+from Rattle.std.specs.System.Net use of_octets
+from Rattle.rattler_packet.specs use Octets, Frame4, Frame6, Serialized, header4, wire4, View, Admissible
+from std.Bool use true
+from std.List use ◌++◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ◌≡◌
+
+-- Every successful build meets a framing condition that excludes all
+-- parser errors, including the option-validation path.
+pub readable : (s d : Addr) (ttl proto : ℕ) (opts body bs : Octets) →
+    Serialized s d ttl proto opts body bs →
+    Frame4 bs (20 + length opts) ⊎ Frame6 bs 96
+readable (inl s) (inl d) ttl proto opts body bs h =
+    let blank = header4 s d ttl proto opts (length body) 0 in
+    let hdr = header4 s d ttl proto opts (length body) (checked (raw true blank)) in
+    inl (grind_qf (take_left hdr body))
+readable (inr s) (inr d) ttl proto opts body bs h = inr grind_qf
+readable (inl _) (inr _) _ _ _ _ _ h = absurd h
+readable (inr _) (inl _) _ _ _ _ _ h = absurd h
+
+pub address4 : (n : ℕ) → n < 2 ^ 32 → of_octets (big_endian 4 n) ≡ n
+address4 n valid = omega
+
+pub address6 : (n : ℕ) → n < 2 ^ 128 → of_octets (big_endian 16 n) ≡ n
+address6 n valid = omega
+
+-- Compose build's exact byte contract with parse's field and partition
+-- contracts. Both families must preserve addresses, even the mapped range.
+pub round_trip : (s d : Addr) (ttl proto : ℕ) (opts body bs : Octets)
+    (a b : Addr) (hops next : ℕ) (options content header : Octets)
+    → number s < 2 ^ width s → number d < 2 ^ width d
+    → Serialized s d ttl proto opts body bs
+    → View bs header options a b hops next
+    → bs ≡ header ++ content
+    → (a ≡ s) × (b ≡ d) × (hops ≡ ttl) × (next ≡ proto)
+      × (options ≡ opts) × (content ≡ body)
+round_trip (inl s) (inl d) ttl proto opts body bs a b hops next options content header hs hd built view split =
+    let blank = header4 s d ttl proto opts (length body) 0 in
+    let hdr = header4 s d ttl proto opts (length body) (checked (raw true blank)) in
+    elim view [
+       inl fields ↦ grind_qf (address4 s hs, address4 d hd, take_left hdr body, drop_left hdr body,
+                              take_left header content, drop_left header content)
+     | inr other ↦ absurd (grind_qf (other.4 (69 + length opts / 4) grind_qf))
+    ]
+round_trip (inr s) (inr d) ttl proto opts body bs a b hops next options content header hs hd built view split =
+    grind_qf (address6 s hs, address6 d hd, drop_left header content)
+round_trip (inl _) (inr _) _ _ _ _ _ _ _ _ _ _ _ _ _ _ built _ _ = absurd built
+round_trip (inr _) (inl _) _ _ _ _ _ _ _ _ _ _ _ _ _ _ built _ _ = absurd built
+
+-- The checksum field adds one aligned word to the sum of the blanked
+-- header. This includes options and excludes payload bytes.
+pub generated_checksum : (s d ttl proto : ℕ) (opts : Octets) (bytes : ℕ) →
+    let hdr = header4 s d ttl proto opts bytes in
+    checked (raw true (hdr (checked (raw true (hdr 0))))) ≡ 0
+generated_checksum s d ttl proto opts bytes = omega
+
+pub wire4_checksum : (s d ttl proto : ℕ) (opts body : Octets) →
+    checked (raw true (take (20 + length opts) (wire4 s d ttl proto opts body))) ≡ 0
+wire4_checksum s d ttl proto opts body =
+    let blank = header4 s d ttl proto opts (length body) 0 in
+    let hdr = header4 s d ttl proto opts (length body) (checked (raw true blank)) in
+    grind_qf (take_left hdr body, generated_checksum s d ttl proto opts (length body))
+
+pub serialized_admissible : (s d : Addr) (ttl proto : ℕ) (opts body bs : Octets) →
+    Serialized s d ttl proto opts body bs → Admissible s d opts body
+serialized_admissible (inl _) (inl _) _ _ _ _ _ h = grind_qf
+serialized_admissible (inr _) (inr _) _ _ _ _ _ h = grind_qf
+serialized_admissible (inl _) (inr _) _ _ _ _ _ h = absurd h
+serialized_admissible (inr _) (inl _) _ _ _ _ _ h = absurd h

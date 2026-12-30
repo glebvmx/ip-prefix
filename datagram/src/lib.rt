@@ -2,7 +2,9 @@
 //! Source fragmentation and reassembly of one bounded, complete batch.
 #![dialect(Rattle)]
 #![never_panics]
+#![total]
 
+use core::marker::Model;
 use rattler_packet::{Packet, Upper, Error, parse, walk, extension};
 use rattler_forward::checksum;
 use rattler_fragments::{Reassembly, FlowKey, Status, next_piece};
@@ -15,31 +17,48 @@ fn copy_options(mut options: &[u8]) -> Result<Vec<u8>, Error> {
         let Some(&n) = after.first() else { return Err(Error::OptionLength); };
         if n < 2 { return Err(Error::OptionLength); }
         let Some((option, tail)) = options.split_at_checked(n as usize) else { return Err(Error::OptionLength); };
-        if t & 128 != 0 { out.extend_from_slice(option); }
+        if t & 128 != 0 { out.extend_from_bytes(option); }
         options = tail;
     }
-    while out.len() % 4 != 0 { out.push(0); }
+    match out.len() % 4 {
+        1 => out.extend_from_bytes(&[0, 0, 0]),
+        2 => out.extend_from_bytes(&[0, 0]),
+        3 => out.push(0),
+        _ => (),
+    }
     Ok(out)
 }
 
+fn put16(h: &mut [u8], i: usize, word: u16)
+    requires { i + 2 ≤ length h.old }
+    ensures { h.new ≡ specs.put16 h.old i word }
+{
+    let (_, tail) = h.split_at_mut(i);
+    let (field, _) = tail.split_at_mut(2);
+    field.copy_from_slice(&word.to_be_bytes());
+}
+
 // Write lengths only after checking the complete size. The checksum covers options.
-fn finish(mut header: Vec<u8>, body: &[u8], v4: bool) -> Result<Vec<u8>, Error> {
+fn finish(mut header: Vec<u8>, body: &[u8], v4: bool) -> Result<Vec<u8>, Error>
+    ensures bytes { (out : _) → result ≡ Ok out → out ≡ specs.wire header body.now v4 }
+    ensures size { (out : _) → result ≡ Ok out → length out ≡ length header + length body.now }
+{
     let n = header.len();
     if body.len() > 65535 || n > 65575 { return Err(Error::Length); }
     let total = n + body.len();
     if v4 {
         if n < 20 || n > 60 || n % 4 != 0 || total > 65535 { return Err(Error::Length); }
         header[0] = 0x40 + (n / 4) as u8;
-        header[2..4].copy_from_slice(&(total as u16).to_be_bytes());
+        put16(header.as_mut_slice(), 2, total as u16);
         header[10] = 0;
         header[11] = 0;
         let sum = checksum(header.as_slice());
-        header[10..12].copy_from_slice(&sum.to_be_bytes());
+        put16(header.as_mut_slice(), 10, sum);
     } else {
         if n < 40 || total > 65575 { return Err(Error::Length); }
-        header[4..6].copy_from_slice(&((total - 40) as u16).to_be_bytes());
+        put16(header.as_mut_slice(), 4, (total - 40) as u16);
     }
-    header.extend_from_slice(body);
+    header.extend_from_bytes(body);
     Ok(header)
 }
 
@@ -53,7 +72,26 @@ fn upper_size(upper: Upper<'_>) -> Result<usize, Error> {
             if n < 20 { return Err(Error::Length); }
             n
         }
-        17 | 58 => 8,
+        17 | 58 | 136 => 8, // UDP, ICMPv6, UDP-Lite
+        132 => 12, // SCTP common header
+        33 => {
+            // RFC 4340 §§5.1–5.6. Data Offset includes options and
+            // type-specific fields. Only Data, Ack and DataAck allow X=0.
+            if upper.data.len() < 12 { return Err(Error::Truncated); }
+            let n = upper.data[4] as usize * 4;
+            let kind = (upper.data[8] >> 1) & 15;
+            let extended = upper.data[8] & 1 != 0;
+            let min = match (kind, extended) {
+                (2, false) => 12,
+                (2, true) | (3 | 4, false) => 16,
+                (0, true) => 20,
+                (1 | 7, true) => 28,
+                (3 | 4 | 5 | 6 | 8 | 9, true) => 24,
+                _ => return Err(Error::Length),
+            };
+            if n < min { return Err(Error::Length); }
+            n
+        }
         _ => 0,
     };
     if upper.data.len() < n { return Err(Error::Truncated); }
@@ -85,9 +123,37 @@ fn layout6(p: Packet<'_>) -> Result<(usize, usize, usize), Error> {
     Ok((link, split, raw.len() - upper.data.len() + minimum))
 }
 
+// Materialize only the fragment-specific fields. finish() then writes
+// the packet lengths and, for IPv4, the checksum over the final header.
+fn mark_fragment(h: &mut Vec<u8>, v4: bool, link: usize, id: u32,
+                 offset: usize, more: bool) -> Result<(), Error>
+    ensures fields { result ≡ Ok tt → h.new ≡ specs.fragment_header h.old v4 link id offset more }
+    ensures size { result ≡ Ok tt → length h.new ≡ length h.old + cond v4 0 8 }
+{
+    if offset > 65528 { return Err(Error::Length); }
+    if v4 {
+        if h.len() < 20 || id > 65535 { return Err(Error::Length); }
+        put16(h.as_mut_slice(), 4, id as u16);
+        let flags = (offset / 8) as u16 | if more { 8192 } else { 0 };
+        put16(h.as_mut_slice(), 6, flags);
+    } else {
+        if link >= h.len() { return Err(Error::Length); }
+        let next = byte(h.as_slice(), link);
+        h[link] = 44;
+        h.push(next);
+        h.push(0);
+        let flags = (offset as u16) | if more { 1 } else { 0 };
+        h.extend_from_bytes(&flags.to_be_bytes());
+        h.extend_from_bytes(&id.to_be_bytes());
+    }
+    Ok(())
+}
+
 /// Split only oversized source datagrams. The caller owns ID uniqueness.
 /// Pass the total IP MTU, excluding the link header.
-pub fn fragment(raw: &[u8], mtu: usize, id: u32) -> Result<Vec<Vec<u8>>, Error> {
+pub fn fragment(raw: &[u8], mtu: usize, id: u32) -> Result<Vec<Vec<u8>>, Error>
+    ensures split { (frames : _) → result ≡ Ok frames → specs.Split raw.now mtu id frames }
+{
     let p = parse(raw)?;
     if raw.len() <= mtu || raw.len() > 65575 { return Err(Error::Length); }
     let v4 = p.source().is_ipv4();
@@ -108,10 +174,10 @@ pub fn fragment(raw: &[u8], mtu: usize, id: u32) -> Result<Vec<Vec<u8>>, Error> 
         let mut h = Vec::new();
         if v4 && offset > 0 {
             let Some(base) = header.get(..20) else { return Err(Error::Length); };
-            h.extend_from_slice(base);
-            h.extend_from_slice(&copied);
+            h.extend_from_bytes(base);
+            h.extend_from_bytes(&copied);
         } else {
-            h.extend_from_slice(header);
+            h.extend_from_bytes(header);
         }
         if h.len() > 65575 { return Err(Error::Length); }
         let size = h.len() + if v4 { 0 } else { 8 };
@@ -119,23 +185,8 @@ pub fn fragment(raw: &[u8], mtu: usize, id: u32) -> Result<Vec<Vec<u8>>, Error> 
         if offset == 0 && (piece.len > 65535 || split > 65575 || split + piece.len < need) {
             return Err(Error::NoSpace);
         }
-        if offset > 65528 { return Err(Error::Length); }
-        if v4 {
-            if h.len() < 20 { return Err(Error::Length); }
-            h[4..6].copy_from_slice(&(id as u16).to_be_bytes());
-            let flags = (offset / 8) as u16 | if piece.more { 8192 } else { 0 };
-            h[6..8].copy_from_slice(&flags.to_be_bytes());
-        } else {
-            if link >= h.len() { return Err(Error::Length); }
-            let next = h[link];
-            h[link] = 44;
-            h.push(next);
-            h.push(0);
-            let flags = (offset as u16) | if piece.more { 1 } else { 0 };
-            h.extend_from_slice(&flags.to_be_bytes());
-            h.extend_from_slice(&id.to_be_bytes());
-        }
         let end = offset + piece.len;
+        mark_fragment(&mut h, v4, link, id, offset, piece.more)?;
         packets.push(finish(h, &body[offset..end], v4)?);
         offset = end;
     }
@@ -153,19 +204,47 @@ pub struct Part<'a> {
     next: u8,
 }
 
+impl<'a> Model for Part<'a> {
+    ghost Value = { specs.Fragment };
+    ghost Part = {
+        λ key offset more bytes base link next. record {
+            key = key; offset = offset; more = more; bytes = bytes.now;
+            base = base.now; link = link; next = next
+        }
+    };
+}
+
+fn byte(xs: &[u8], i: usize) -> u8
+    requires { i < length xs.now }
+    ensures { result ≡ specs.byte xs.now i }
+{ xs[i] }
+
+fn word(xs: &[u8], i: usize) -> u16
+    requires { i + 2 ≤ length xs.now }
+    ensures { result ≡ specs.word xs.now i }
+{ u16::from_be_bytes([byte(xs, i), byte(xs, i + 1)]) }
+
 /// Extract a real fragment for the streaming slot API. Never merge an atomic
 /// IPv6 fragment with the state of another datagram bearing the same ID.
-pub fn part(p: Packet<'_>) -> Result<Part<'_>, Error> {
+pub fn part(p: Packet<'_>) -> Result<Part<'_>, Error>
+    ensures addresses { (f : _) → result ≡ Ok f → (f.key.src ≡ p.src) × (f.key.dst ≡ p.dst) }
+    ensures layout {
+        (f : _) → result ≡ Ok f → p.raw.now ≡ p.header.now ++ p.payload.now →
+        (specs.is_v4 p.src ≡ true → specs.Ihl p.raw.now p.header.now) →
+        (specs.is_v4 p.src ≡ false → specs.First6 p.raw.now p.header.now p.payload.now p.next) →
+        specs.Layout p.raw.now f
+    }
+{
     let raw = p.wire();
     if p.source().is_ipv4() {
         if raw.len() < 20 { return Err(Error::Truncated); }
         if checksum(p.header()) != 0 { return Err(Error::Checksum); }
-        let flags = u16::from_be_bytes([raw[6], raw[7]]);
+        let flags = word(raw, 6);
         if flags == 0 || flags & 0xc000 != 0 { return Err(Error::Fragment); }
-        let id = u16::from_be_bytes([raw[4], raw[5]]) as u32;
-        let Some(key) = FlowKey::new(p.source(), p.destination(), id, p.next_header()) else { return Err(Error::Fragment); };
+        let id = word(raw, 4) as u32;
+        let Some(key) = FlowKey::new(p.source(), p.destination(), id, byte(raw, 9)) else { return Err(Error::Fragment); };
         let offset = (flags & 8191) as usize * 8;
-        return Ok(Part { key, offset, more: flags & 8192 != 0, bytes: p.payload(), base: p.header(), link: 0, next: p.next_header() });
+        return Ok(Part { key, offset, more: flags & 8192 != 0, bytes: p.payload(), base: p.header(), link: 0, next: byte(raw, 9) });
     }
     let upper = walk(p, 8)?;
     if !upper.noninitial { upper_size(upper)?; }
@@ -176,13 +255,16 @@ pub fn part(p: Packet<'_>) -> Result<Part<'_>, Error> {
         if rest.len() > raw.len() { return Err(Error::Length); }
         let at = raw.len() - rest.len();
         if protocol == 44 {
-            let b = e.bytes;
-            if b.len() < 8 { return Err(Error::Truncated); }
-            let flags = u16::from_be_bytes([b[2], b[3]]);
+            if at < 40 || rest.len() < 8 || link >= at || byte(raw, link) != 44 {
+                return Err(Error::Truncated);
+            }
+            let flags = word(raw, at + 2);
             if flags & 0xfff9 == 0 { return Err(Error::Fragment); }
-            let id = u32::from_be_bytes([b[4], b[5], b[6], b[7]]);
-            let Some(key) = FlowKey::new(p.source(), p.destination(), id, e.next) else { return Err(Error::Fragment); };
-            return Ok(Part { key, offset: (flags & 0xfff8) as usize, more: flags & 1 != 0, bytes: e.rest, base: &raw[..at], link, next: e.next });
+            let id = u32::from_be_bytes([byte(raw, at + 4), byte(raw, at + 5),
+                                         byte(raw, at + 6), byte(raw, at + 7)]);
+            let next = byte(raw, at);
+            let Some(key) = FlowKey::new(p.source(), p.destination(), id, next) else { return Err(Error::Fragment); };
+            return Ok(Part { key, offset: (flags & 0xfff8) as usize, more: flags & 1 != 0, bytes: &raw[at + 8..], base: &raw[..at], link, next });
         }
         link = at;
         protocol = e.next;
@@ -191,35 +273,48 @@ pub fn part(p: Packet<'_>) -> Result<Part<'_>, Error> {
     Err(Error::Fragment)
 }
 
-/// Single synchronous batch. For asynchronous streams use part() and an
-/// explicitly budgeted Reassembly slot with caller-supplied monotonic time.
-pub fn reassemble(batch: &[Vec<u8>]) -> Result<Vec<u8>, Error> {
-    if batch.len() > 8192 { return Err(Error::Fragment); }
-    let Some(packet) = batch.first() else { return Err(Error::Fragment); };
-    let initial = parse(packet)?;
-    let v4 = initial.source().is_ipv4();
-    let key = part(initial)?.key;
-    let Some(mut slot) = Reassembly::new(key, if v4 { 65515 } else { 65535 }, 1) else { return Err(Error::Length); };
-    let mut header = Vec::new();
-    // RFC 3168 section 5.3. ECN occupies the low two bits of the
-    // IPv4 DS field or bits 5 and 4 of the second IPv6 byte.
-    let mask = if v4 { 0x03u8 } else { 0x30u8 };
-    let mut congested = false;
-    let mut not_ect = false;
-    let mut capable = false;
-    for datagram in batch {
-        let f = part(parse(datagram)?)?;
-        match slot.insert(f.key, f.offset, f.more, f.bytes, 0) {
-            Status::Pending | Status::Complete => (),
-            _ => return Err(Error::Fragment),
-        }
-        if datagram.len() < 2 { return Err(Error::Truncated); }
-        let code = datagram[1] & mask;
-        if code == 0 { not_ect = true; } else { capable = true; }
-        if not_ect && capable { return Err(Error::Fragment); }
-        if code == mask { congested = true; }
+fn decode(xs: &[u8]) -> Result<Part<'_>, Error>
+    ensures layout { (f : _) → result ≡ Ok f → specs.Layout xs.now f }
+    ensures flow { (f : _) → result ≡ Ok f → specs.Endpoints xs.now f.key }
+{
+    part(parse(xs)?)
+}
+
+#[derive(Drop)]
+struct Metadata {
+    header: Vec<u8>,
+    ce: bool,
+    plain: bool,
+    ect: bool,
+}
+
+impl Model for Metadata {
+    ghost Value = { specs.Meta };
+    ghost Metadata = {
+        λ header ce plain ect. record { header = header; ce = ce; plain = plain; ect = ect }
+    };
+}
+
+fn mask(v4: bool) -> u8
+    ensures { result ≡ specs.mask v4 }
+{ if v4 { 3 } else { 48 } }
+
+impl Metadata {
+    // RFC 3168 §5.3. Record CE from any fragment. The header comes
+    // exclusively from offset zero, independent of arrival order.
+    fn observe(&mut self, v4: bool, xs: &[u8], f: Part<'_>) -> Result<(), Error>
+        ensures update { result ≡ Ok tt → self.new ≡ specs.update self.old v4 xs.now f }
+        ensures compatible { result ≡ Ok tt → self.new.plain ≡ true → self.new.ect ≡ false }
+    {
+        if xs.len() < 2 { return Err(Error::Truncated); }
+        let code = byte(xs, 1) & mask(v4);
+        self.plain = self.plain || code == 0;
+        self.ect = self.ect || code != 0;
+        if self.plain && self.ect { return Err(Error::Fragment); }
+        self.ce = self.ce || code == mask(v4);
         if f.offset == 0 {
-            header.extend_from_slice(f.base);
+            let mut header = Vec::new();
+            header.extend_from_bytes(f.base);
             if v4 {
                 if header.len() < 20 { return Err(Error::Truncated); }
                 header[6] = 0;
@@ -228,10 +323,41 @@ pub fn reassemble(batch: &[Vec<u8>]) -> Result<Vec<u8>, Error> {
                 if f.link >= header.len() { return Err(Error::Truncated); }
                 header[f.link] = f.next;
             }
+            self.header = header;
         }
+        Ok(())
+    }
+
+    fn emit(mut self, v4: bool, body: &[u8]) -> Result<Vec<u8>, Error>
+        ensures bytes { (out : _) → result ≡ Ok out → out ≡ specs.wire (specs.adjusted self v4) body.now v4 }
+        ensures size { (out : _) → result ≡ Ok out → length out ≡ length self.header + length body.now }
+    {
+        if self.header.len() < 2 { return Err(Error::Truncated); }
+        if self.ce { self.header[1] = byte(self.header.as_slice(), 1) | mask(v4); }
+        finish(self.header, body, v4)
+    }
+}
+
+/// Single synchronous batch. For asynchronous streams use part() and an
+/// explicitly budgeted Reassembly slot with caller-supplied monotonic time.
+pub fn reassemble(batch: &[Vec<u8>]) -> Result<Vec<u8>, Error>
+    ensures exact { (out : _) → result ≡ Ok out → specs.Assembled batch.now out }
+{
+    if batch.len() > 8192 { return Err(Error::Fragment); }
+    let Some(packet) = batch.first() else { return Err(Error::Fragment); };
+    let initial = parse(packet)?;
+    let v4 = initial.source().is_ipv4();
+    let key = part(initial)?.key;
+    let Some(mut slot) = Reassembly::new(key, if v4 { 65515 } else { 65535 }, 1) else { return Err(Error::Length); };
+    let mut meta = Metadata { header: Vec::new(), ce: false, plain: false, ect: false };
+    for datagram in batch {
+        let f = decode(datagram)?;
+        match slot.insert(f.key, f.offset, f.more, f.bytes, 0) {
+            Status::Pending | Status::Complete => (),
+            _ => return Err(Error::Fragment),
+        }
+        meta.observe(v4, datagram, f)?;
     }
     let Some(body) = slot.payload() else { return Err(Error::Fragment); };
-    if header.len() < 2 { return Err(Error::Truncated); }
-    if congested { header[1] |= mask; }
-    finish(header, body, v4)
+    meta.emit(v4, body)
 }

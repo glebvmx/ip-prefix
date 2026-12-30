@@ -1,0 +1,114 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌, ◌≤◌, ◌<◌
+from std.List use List, [], ◌∷◌
+from std.Bool use Bool, true, false
+from std.Path use ◌≡◌, ◌∙◌
+from native.List use length, take, drop, get_or-take
+from Rattle.rattler_fragments.specs use
+    Slot, Key, Kept, Stored, Occupied, Vacant, Gapless, mark, zeros
+from Rattle.rattler_datagram.specs.Wire use
+    Bytes, Fragment, Layout, Endpoints, Meta, update, adjusted, wire, empty, is_v4, byte
+
+-- Relate *every* frame to the same final payload, without using a
+-- reassembly buffer or its counter in the definition of correctness.
+abbrev pub Placed : Fragment → Bytes → Type 0
+Placed f body = (f.offset + length f.bytes ≤ length body)
+   × ((j : ℕ) → j < length f.bytes → byte body (f.offset + j) ≡ byte f.bytes j)
+
+pub record Piece (xs : Bytes) (k : Key) (seen : List Bool) (end next : ℕ)
+                 (f : Fragment) (body : Bytes) : Type 0 where
+    pub layout : Layout xs f
+    pub endpoints : Endpoints xs f.key
+    pub owner : f.key ≡ k
+    pub content : Placed f body
+    pub nonempty : 0 < length f.bytes
+    pub aligned : f.offset % 8 ≡ 0
+    pub middle : f.more ≡ true → length f.bytes % 8 ≡ 0
+    pub fits : f.offset + length f.bytes ≤ length seen
+    pub disjoint : Vacant (take (length f.bytes) (drop f.offset seen))
+    pub terminal : f.more ≡ false → (end ≡ 0) × (next ≡ f.offset + length f.bytes)
+    pub continuation : f.more ≡ true → next ≡ end
+
+-- The index is the actual list of input frames, in arrival order. Only
+-- the empty suffix can emit, with the final length and every position set.
+pub data Cover : List Bytes → Key → List Bool → ℕ → Meta → Bytes → Bytes → Type 0 where
+  emit : {k : Key} {seen : List Bool} {end : ℕ} {m : Meta} {body out : Bytes}
+      → 0 < end → length body ≡ end → Gapless seen end
+      → out ≡ wire (adjusted m (is_v4 k.src)) body (is_v4 k.src)
+      → length out ≡ length m.header + length body
+      → Cover [] k seen end m body out
+  consume : {xs : Bytes} {tail : List Bytes} {k : Key} {seen : List Bool} {end next : ℕ}
+      {m : Meta} {body out : Bytes} (f : Fragment)
+      → Piece xs k seen end next f body
+      → ((update m (is_v4 k.src) xs f).plain ≡ true → (update m (is_v4 k.src) xs f).ect ≡ false)
+      → Cover tail k (mark seen f.offset (length f.bytes)) next (update m (is_v4 k.src) xs f) body out
+      → Cover (xs ∷ tail) k seen end m body out
+
+pub record Assembled (batch : List Bytes) (out : Bytes) : Type 0 where
+    pub key : Key
+    pub capacity : ℕ
+    pub body : Bytes
+    pub exact : Cover batch key (zeros capacity) 0 empty body out
+
+-- Backwards loop invariant. Any successful suffix fixes the values at
+-- already occupied positions, including positions received out of order.
+abbrev pub Agrees : Slot → Bytes → Type 0
+Agrees s body = (s.high ≤ length body) ×
+    ((i : ℕ) → Occupied s.used i → i < s.high → byte body i ≡ byte s.buffer i)
+
+abbrev pub Pending : List Bytes → List Bytes → Slot → Meta → Bool → Type 0
+Pending batch todo s m v4 = (v4 ≡ is_v4 s.key.src) ×
+    ((body out : Bytes) → Agrees s body → Cover todo s.key s.used s.end m body out → Assembled batch out)
+
+pub start : (batch : List Bytes) (s : Slot) (v4 : Bool) (size : ℕ)
+    → v4 ≡ is_v4 s.key.src → s.used ≡ zeros size → s.end ≡ 0 → Pending batch batch s empty v4
+start batch s v4 size family unused zero =
+    (family, λ body out _ chain. record {
+         key = s.key; capacity = size; body = body; exact = grind only (chain, unused, zero)
+    })
+
+pub finish : (batch : List Bytes) (s : Slot) (m : Meta) (v4 : Bool) (body out : Bytes)
+    → Pending batch [] s m v4
+    → 0 < s.end → length body ≡ s.end → s.high ≤ s.end → body ≡ take s.end s.buffer
+    → Gapless s.used s.end
+    → out ≡ wire (adjusted m v4) body v4 → length out ≡ length m.header + length body
+    → Assembled batch out
+finish batch s m v4 body out prior nz size bound contents full bytes total =
+    let agrees : Agrees s body =
+        (omega only (bound, size), λ i _ inside.
+          rw contents (get_or-take s.end s.buffer i 0 (omega only (inside, bound)))) in
+    prior.1 body out agrees (emit nz size full (grind only (bytes, prior.0)) total)
+
+pub step : (batch : List Bytes) (xs : Bytes) (tail : List Bytes) (s t : Slot) (m n : Meta)
+    (v4 : Bool) (f : Fragment)
+    → Pending batch (xs ∷ tail) s m v4
+    → Layout xs f → Endpoints xs f.key → f.key ≡ s.key → t.key ≡ s.key
+    → 0 < length f.bytes → f.offset % 8 ≡ 0 → (f.more ≡ true → length f.bytes % 8 ≡ 0)
+    → f.offset + length f.bytes ≤ length s.used
+    → Vacant (take (length f.bytes) (drop f.offset s.used))
+    → (f.more ≡ false → (s.end ≡ 0) × (t.end ≡ f.offset + length f.bytes))
+    → (f.more ≡ true → t.end ≡ s.end)
+    → t.used ≡ mark s.used f.offset (length f.bytes)
+    → s.high ≤ t.high → f.offset + length f.bytes ≤ t.high
+    → Kept s.buffer s.used t.buffer t.used → Stored t.buffer t.used f.offset f.bytes
+    → n ≡ update m v4 xs f → (n.plain ≡ true → n.ect ≡ false)
+    → Pending batch tail t n v4
+step batch xs tail s t m n v4 f prior layout addresses flow owner nz aligned middle
+     fits distinct terminal more marks high bound kept stored observed compatible =
+  (grind only (owner, prior.0), λ body out agree rest.
+    let earlier : Agrees s body =
+        (omega only (high, agree.0), λ i here lt.
+            let same = kept i here in
+            agree.1 i same.0 (omega only (high, lt)) ∙ same.1) in
+    let placed : Placed f body =
+        (omega only (bound, agree.0), λ j lt.
+            let wrote = stored j lt in
+            agree.1 (f.offset + j) wrote.0 (omega only (bound, lt)) ∙ wrote.1) in
+    let piece : Piece xs s.key s.used s.end t.end f body = record {
+        layout = layout; endpoints = addresses; owner = flow; content = placed;
+        nonempty = nz; aligned = aligned; middle = middle; fits = fits;
+        disjoint = distinct; terminal = terminal; continuation = more
+    } in
+    let meta : n ≡ update m (is_v4 s.key.src) xs f = grind only (observed, prior.0) in
+    prior.1 body out earlier (consume f piece (λ plain. grind only (compatible, meta, plain))
+        (grind only (rest, owner, marks, meta))))
