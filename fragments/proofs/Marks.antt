@@ -2,8 +2,9 @@
 from RattleGenerated.Prelude use ThisTarget
 mod Marks ⦃this_target : ThisTarget⦄ where
 use Rattle.rattler_fragments.crate.needs as goals
-from Rattle.rattler_fragments.specs.Store use kept, stored
-from native.List use get_elem?-eq-get_or, get_or, get_or-take, length-take_of_le
+from Rattle.rattler_fragments.specs.Store use kept, stored, coverage
+from Rattle.rattler_fragments.specs.Count use increment, empty, empty_below, gapless
+from native.List use get_elem?-eq-get_or, get_or
 from std.Bool use Bool, false, true, false≢true
 from std.Option use some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
@@ -11,18 +12,6 @@ from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 no_true : (b : Bool) → (b ≡ true → ⊥) → b ≡ false
 no_true true h = absurd (h refl)
 no_true false _ = refl
-
-no_false : (b : Bool) → (b ≡ false → ⊥) → b ≡ true
-no_false false h = absurd (h refl)
-no_false true _ = refl
-
-pub full-returns {𝓁} : goals.full-returns-goal {𝓁}
-full-returns h all i inside =
-  let xs = h.args.marks.now in
-  let lookup = get_elem?-eq-get_or xs false {n = i} inside in
-  no_false (get_or xs i false) λ missing.
-    let found = h.contains.ensures.value.1 (i, false, lookup ∙ ap some missing, refl) in
-    grind_qf found
 
 pub overlap-returns {𝓁} : goals.overlap-returns-goal {𝓁}
 overlap-returns h clear i inside =
@@ -43,11 +32,34 @@ store-returns-clause-stored h =
     (stored h.args.buffer.old h.args.used.old h.args.offset h.args.bytes.now
      (omega only h.requires.memory) (omega only h.requires.space))
 
-pub impl-Reassembly-payload-returns-clause-no_gaps {𝓁} :
-    goals.impl-Reassembly-payload-returns-clause-no_gaps-goal {𝓁}
-impl-Reassembly-payload-returns-clause-no_gaps h s returned i bound =
-  let state = h.fields_of-self in
-  let b = length-take_of_le state.end state.buffer grind_qf in
-  let m = length-take_of_le state.end state.used grind_qf in
-  let occupied = h.full.ensures.value h.if-not-full.is i (grind_qf (b, m)) in
-  grind_qf (occupied, get_or-take state.end state.used i false (grind_qf b))
+pub store-returns-clause-coverage {𝓁} : goals.store-returns-clause-coverage-goal {𝓁}
+store-returns-clause-coverage h =
+  rw (h.end-used, h.mark.ensures.value, h.len.ensures.value)
+    (coverage h.args.used.old h.args.offset _ h.requires.space)
+
+pub store-returns-clause-counted {𝓁} : goals.store-returns-clause-counted-goal {𝓁}
+store-returns-clause-counted h =
+  rw (h.end-used, h.mark.ensures.value, h.len.ensures.value)
+    (increment h.args.used.old h.args.offset _ h.requires.vacant)
+
+pub impl-Reassembly-new-invariant_of-result {𝓁} :
+    goals.impl-Reassembly-new-invariant_of-result-goal {𝓁}
+impl-Reassembly-new-invariant_of-result h = record {
+    space = grind_qf;
+    accounted = omega;
+    highest = omega;
+    length_bound = omega;
+    horizon = omega;
+    counted = grind_qf (empty h.args.capacity);
+    bounded = rw h.vec!from_zero-2.ensures.elements (empty_below h.args.capacity)
+}
+
+pub impl-Reassembly-ready-returns-clause-model {𝓁} :
+    goals.impl-Reassembly-ready-returns-clause-model-goal {𝓁}
+impl-Reassembly-ready-returns-clause-model h =
+  let s = h.fields_of-self in
+  let inv = h.invariant_of-self in
+  rw s.is
+    (λ match. (grind_qf, grind_qf,
+       (gapless s.used s.end grind_qf (λ i mark. grind_qf (inv.bounded i mark))).0 grind_qf),
+     λ ready. grind_qf ((gapless s.used s.end grind_qf (λ i mark. grind_qf (inv.bounded i mark))).1 ready.2))

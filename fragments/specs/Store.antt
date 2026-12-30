@@ -110,3 +110,22 @@ kept old marks off bytes fits space vacant i used =
     let flags = outside marks off (ones n) false i (omega only space)
           (omega only (out, length-replicate n true)) in
     (flags ∙ used, outside old off bytes 0 i fits out)
+
+-- No mark can appear from an unrelated offset.
+abbrev pub Covered : List Bool → List Bool → ℕ → ℕ → Type 0
+Covered old new off n =
+    (i : ℕ) → Occupied new i → Occupied old i ⊎ ((off ≤ i) × (i < off + n))
+
+pub coverage : (old : List Bool) (off n : ℕ)
+    → off + n ≤ length old → Covered old (mark old off n) off n
+coverage old off n fits i marked =
+  elim (order i off n) [
+    inl out ↦
+      let same = outside old off (ones n) false i (omega only fits)
+              (omega only (out, length-replicate n true)) in
+      inl (sym same ∙ marked)
+  | inr within ↦ inr within
+  ]
+  where
+    order : (i off n : ℕ) → ((i < off) ⊎ (off + n ≤ i)) ⊎ ((off ≤ i) × (i < off + n))
+    order i off n = omega

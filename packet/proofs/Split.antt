@@ -1,0 +1,34 @@
+-- SPDX-License-Identifier: Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod Split ⦃this_target : ThisTarget⦄ where
+use Rattle.rattler_packet.crate.needs as goals
+from native.List use take-append-drop, length-drop
+from std.Logic use inl, inr
+from Rattle.rattler_packet.specs.Options use skip
+from Prim.Native.Nat use ◌-◌
+
+pub parse-returns-clause-bytes {𝓁} : goals.parse-returns-clause-bytes-goal {𝓁}
+parse-returns-clause-bytes h p ok =
+    elim h.match-first-2.branch [
+       inl v4 ↦ grind_qf (take-append-drop v4.size.result h.args.raw.now)
+     | inr (inl v6) ↦ grind_qf (take-append-drop 40 h.args.raw.now)
+     | inr (inr bad) ↦ grind_qf
+    ]
+
+pub extension-returns-clause-bytes {𝓁} : goals.extension-returns-clause-bytes-goal {𝓁}
+extension-returns-clause-bytes h e ok =
+    grind_qf (take-append-drop h.match-kind.size h.args.data.now)
+
+pub ipv4_options-returns-else-get {𝓁} : goals.ipv4_options-returns-else-get-goal {𝓁}
+ipv4_options-returns-else-get h =
+    let p = h.in-Some-split_first.field-0 in
+    grind_qf (skip (p.0.now - 2) p.1.now)
+
+pub ipv4_options-loop-bytes-preserved {𝓁} : goals.ipv4_options-loop-bytes-preserved-goal {𝓁}
+ipv4_options-loop-bytes-preserved h =
+    elim h.if-kind-eq1.branch [
+       inl nop ↦ grind_qf
+     | inr tlv ↦
+         let p = tlv.in-Some-split_first.field-0 in
+         grind_qf (skip (p.0.now - 2) p.1.now, length-drop (p.0.now - 2) p.1.now)
+    ]

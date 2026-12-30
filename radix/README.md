@@ -72,3 +72,10 @@ and decreases a structural measure across recursive calls. The construction
 contract applies when it returns. Construction and destruction have no
 general termination claim. Allocator success and sufficient runtime
 resources remain assumptions as discussed in [PROOFS.md](../PROOFS.md).
+
+## Choosing a representation
+
+The [construction study](../benchmarks/construction/README.md) measures
+the public constructor and compares the shape of this tree with a
+benchmark-only model of packed unary nodes. The library uses the checked
+binary representation described above.

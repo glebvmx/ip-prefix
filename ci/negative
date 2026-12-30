@@ -20,12 +20,12 @@ fn main() -> u8
 }
 SOURCE
 reject() {
-    log=$1
-    if ci/bazel "//$fixture:reject" >"$log" 2>&1; then
+    local log=$1 target=${2:-"//$fixture:reject"}
+    if ci/bazel "$target" >"$log" 2>&1; then
         echo "false claim accepted" >&2
         exit 1
     fi
-    grep -q 'found 1 error' "$log" || { tail -40 "$log"; exit 1; }
+    grep -Fxq 'found 1 error' "$log" || { tail -12 "$log" | cut -c1-240; exit 1; }
 }
 mkdir -p .work
 reject .work/false-contract.log
@@ -46,3 +46,26 @@ reject .work/false-boundary.log
 grep -q 'false_boundary' .work/false-boundary.log
 grep -q 'Path Bool false true' .work/false-boundary.log
 echo 'rejected false IPv6 /65 boundary'
+
+# Keep the specifications, proof files and dependencies unchanged. Only
+# replace the indicated expression in a separate copy of the implementation.
+mutate() {
+    local pkg=$1 from=$2 to=$3 goal=$4
+    local src="$fixture/$pkg/src/lib.rt" log=".work/false-$pkg.log"
+    mkdir "$fixture/$pkg"
+    cp -R "$pkg"/{BUILD.bazel,src,specs,proofs} "$fixture/$pkg/"
+    test "$(grep -Fc "$from" "$src")" = 1
+    sed -i "s|$from|$to|" "$src"
+    grep -Fq "$to" "$src"
+    reject "$log" "//$fixture/$pkg:rattler_$pkg"
+    if [[ $(grep -c '^    goal ' "$log") != 1 ]] ||
+        ! grep -Fxq "      from Rattle.rattler_$pkg.crate.needs use $goal" "$log"; then
+        echo "expected only $goal in $log" >&2
+        grep -E '^(error:|    goal )' "$log" | cut -c1-160 | head -8 >&2
+        exit 1
+    fi
+}
+mutate packet 'proto, hops' 'proto, 0' 'build-returns-clause-bytes-goal'
+echo 'rejected incorrect IPv6 Hop Limit serialization'
+mutate datagram 'code == mask(v4)' 'code != mask(v4)' 'impl-Metadata-observe-returns-clause-update-goal'
+echo 'rejected incorrect ECN propagation during reassembly'

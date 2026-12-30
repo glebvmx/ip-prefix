@@ -7,6 +7,6 @@ rev=$(git rev-parse --verify "${1:?approved revision}^{commit}")
 [[ "$rev" == "$1" ]]
 dest=${2:?new delivery directory}
 mkdir "$dest"
-name=rattler_ip-0.2.0
+name=rattler_ip-0.3.0
 git archive --format=tar --prefix="$name/" "$rev" | gzip -n -9 >"$dest/$name.tar.gz"
 (cd "$dest" && sha256sum "$name.tar.gz" >"$name.tar.gz.sha256")

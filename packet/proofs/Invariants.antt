@@ -4,12 +4,15 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.rattler_packet.crate.given use ipv4_options-given, validate_tlvs-given, walk-given
 from Prim.Native.Nat use ◌≤◌
 from native.List use length
+from Rattle.rattler_packet.specs.Options use options, padding
+from std.Path use ◌≡◌
 
 abbrev pub ipv4_options {𝓁} : ipv4_options-given {𝓁, _}
 ipv4_options = record {
-    loop-bytes = λ now. length now.bytes.now ≤ length now.args.bytes.now;
+    loop-bytes = λ now. (length now.bytes.now ≤ length now.args.bytes.now)
+        × (options now.bytes.now ≡ options now.args.bytes.now);
     loop-bytes-measure = λ now. length now.bytes;
-    loop-byte = λ now. Unit {0};
+    loop-byte = λ now. padding now.byte-iterator ≡ options now.args.bytes.now;
 }
 
 abbrev pub validate_tlvs {𝓁} : validate_tlvs-given {𝓁, _}

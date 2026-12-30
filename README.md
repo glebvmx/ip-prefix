@@ -49,7 +49,18 @@ Read the [scope and assumptions](PROOFS.md) and [artifact hashes](ci/stand/proof
 With Go 1.27.5 run `ci/public`. For Rattler, the independent Go differential
 suite and fuzzing, follow [stand verification](ci/README.md).
 
-## Packets and indexed routes in 0.2.0
+## Packets and indexed routes in 0.3.0
+
+AnTT checks [each field written by the builder](packet/README.md),
+including the IPv4 checksum, and the parsed result. For every successful
+[batch reassembly](datagram/README.md), each output payload byte has
+exactly one input fragment as its source. The final header preserves
+the offset-zero template with the specified length, ECN and fragment
+field updates. Whether an arbitrary sequence of packets will be accepted
+is a separate question covered by tests.
+
+IPv6 first-fragment checks now include UDP-Lite, SCTP and DCCP.
+The streaming slot exposes a constant-time `ready()` predicate.
 
 The [packet paths](examples/src/main.rt) build IPv4 and IPv6 datagrams,
 fragment at the source, look up each destination, forward one hop and
@@ -66,6 +77,11 @@ median lookup took 11.68 µs for IPv4 and 12.00 µs for IPv6 with the index.
 Linear Rattler took 118.25 and 158.06 ms. No lookup heap allocations were
 observed. Index construction is outside the timer. Median process peak RSS
 rose from 23,148 to 78,316 KiB for IPv4 and from 39,676 to 90,092 KiB for IPv6.
+
+A [separate construction study](benchmarks/construction/README.md)
+on the same million-row fixtures measured 2.17–2.25 s for Rattler.
+The experimental Go model projects a 2.57–2.59% space saving from node
+packing. The library retains the verified index.
 
 [Method and Go comparison](benchmarks/README.md) · [Results](benchmarks/results/summary.csv)
 · [Roadmap](ROADMAP.md) · [Apache License 2.0](LICENSE) · [Notices](NOTICE)

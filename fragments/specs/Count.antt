@@ -1,0 +1,118 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.rattler_fragments.specs.Store use
+    Covered, Filled, Occupied, Vacant, mark, ones, zeros
+from native.List use
+    length, take, drop, get_or, get_or-drop, get_or-take, take-append-drop,
+    length-drop, length-replicate, length-take_of_le, replicate
+from std.Bool use Bool, true, false, false≢true, true≢false
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use inl, inr, ◌↔◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub population : List Bool → ℕ
+population [] = 0
+population (true ∷ xs) = suc (population xs)
+population (false ∷ xs) = population xs
+
+abbrev pub Below : List Bool → ℕ → Type 0
+Below xs high = (i : ℕ) → Occupied xs i → i < high
+
+abbrev pub Gapless : List Bool → ℕ → Type 0
+Gapless xs end = (i : ℕ) → i < end → Occupied xs i
+
+pub empty : (n : ℕ) → population (zeros n) ≡ 0
+unfolding replicate
+empty zero = refl
+empty (suc n) = empty n
+
+pub none_occupied : (n i : ℕ) → get_or (zeros n) i false ≡ false
+unfolding replicate
+none_occupied zero _ = refl
+none_occupied (suc _) zero = refl
+none_occupied (suc n) (suc i) = none_occupied n i
+
+pub empty_below : (n : ℕ) → Below (zeros n) 0
+empty_below n i occ = absurd (false≢true (sym (none_occupied n i) ∙ occ))
+
+pub below_after : (xs ys : List Bool) (off n high after : ℕ)
+    → Below xs high → high ≤ after → off + n ≤ after → Covered xs ys off n
+    → Below ys after
+below_after xs ys off n high after below first last cover i occ =
+    elim (cover i occ) [
+      inl prev ↦ omega only (below i prev, first)
+    | inr within ↦ omega only (within, last)
+    ]
+
+-- Counting true bits is additive over the three slices of a write.
+added : (xs ys : List Bool) → population (xs ++ ys) ≡ population xs + population ys
+added [] ys = omega
+added (true ∷ xs) ys = omega only (added xs ys)
+added (false ∷ xs) ys = added xs ys
+
+cut : (xs : List Bool) (n : ℕ) → population xs ≡ population (take n xs) + population (drop n xs)
+cut xs n = sym (ap population (take-append-drop n xs)) ∙ added (take n xs) (drop n xs)
+
+vacant_count : (xs : List Bool) → Vacant xs → population xs ≡ 0
+vacant_count [] _ = refl
+vacant_count (true ∷ _) free = absurd (true≢false (free 0 omega))
+vacant_count (false ∷ xs) free = vacant_count xs λ i fit. free (suc i) (omega only fit)
+
+ones_count : (n : ℕ) → population (ones n) ≡ n
+unfolding replicate
+ones_count zero = refl
+ones_count (suc n) = ap suc (ones_count n)
+
+pub increment : (xs : List Bool) (off n : ℕ)
+    → Vacant (take n (drop off xs)) → population (mark xs off n) ≡ population xs + n
+increment xs off n free =
+    let left = take off xs in
+    let suffix = drop off xs in
+    let tail = drop n suffix in
+    let cells = ones n in
+    let exact = length-replicate n true in
+    let same = ap (λ size. population (left ++ (cells ++ drop size suffix))) exact in
+    same ∙ (omega only (added left (cells ++ tail), added cells tail, cut xs off, cut suffix n,
+                        vacant_count (take n suffix) free, ones_count n))
+
+count_le : (xs : List Bool) → population xs ≤ length xs
+count_le [] = omega
+count_le (true ∷ xs) = omega only (count_le xs)
+count_le (false ∷ xs) = omega only (count_le xs)
+
+all_marked : (xs : List Bool) → population xs ≡ length xs → Filled xs
+all_marked [] _ i fit = absurd (omega only fit)
+all_marked (false ∷ xs) count _ _ = absurd (omega only (count, count_le xs))
+all_marked (true ∷ xs) _ zero _ = refl
+all_marked (true ∷ xs) count (suc i) fit =
+    all_marked xs (omega only count) i (omega only fit)
+
+all_count : (xs : List Bool) → Filled xs → population xs ≡ length xs
+all_count [] _ = refl
+all_count (false ∷ _) filled = absurd (false≢true (filled 0 omega))
+all_count (true ∷ xs) filled =
+    ap suc (all_count xs λ i fit. filled (suc i) (omega only fit))
+
+is_false : (x : Bool) → (x ≡ true → ⊥) → x ≡ false
+is_false true bad = absurd (bad refl)
+is_false false _ = refl
+
+tail_clear : (xs : List Bool) (end : ℕ) → Below xs end → Vacant (drop end xs)
+tail_clear xs end below i _ =
+    is_false (get_or (drop end xs) i false) λ used.
+       omega only (below (end + i) (sym (get_or-drop end xs i false) ∙ used))
+
+-- When the final extent contains every mark, equality with the counter
+-- is both necessary and sufficient for a hole-free prefix.
+pub gapless : (xs : List Bool) (end : ℕ)
+    → end ≤ length xs → Below xs end → (population xs ≡ end) ↔ Gapless xs end
+gapless xs end fits below =
+    let front = take end xs in
+    let len = length-take_of_le end xs fits in
+    let empty_tail = vacant_count (drop end xs) (tail_clear xs end below) in
+    let same : population front ≡ population xs = omega only (cut xs end, empty_tail) in
+    (λ count i inside. sym (get_or-take end xs i false inside)
+        ∙ all_marked front (same ∙ count ∙ sym len) i (omega only (len, inside)),
+     λ filled. sym same ∙ all_count front (λ i inside.
+       let fit : i < end = omega only (len, inside) in
+       get_or-take end xs i false fit ∙ filled i fit) ∙ len)

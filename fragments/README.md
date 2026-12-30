@@ -39,10 +39,9 @@ in the first piece.
    divisible by eight, non-empty payloads and one monotonic clock for
    `now` and the absolute deadline. Non-final pieces must leave room for
    a final piece. No arrival extends the deadline.
-4. Use `slot.payload()` on completion. It checks every mark in the
-   declared range before returning the borrowed fragmentable bytes.
-   This final scan is linear in the payload size. Consume the result
-   before dropping the slot. Drive
+4. Use `slot.ready()` to check for completion and `slot.payload()` to
+   borrow the assembled fragmentable bytes. Both use a constant-time
+   count comparison. Consume the result before dropping the slot. Drive
    `slot.expire(now)` even when no datagrams arrive. The slot reads no
    clock and starts no timer. Expiry also releases a completed payload.
    Replace a closed slot with a freshly initialized one.
@@ -72,20 +71,32 @@ storage. Explicit expiry is idempotent.
 [Store.antt](specs/Store.antt) proves the update for each byte position.
 An accepted interval was vacant. Its new marks are set and the values
 equal the supplied bytes. Every marked position retains both its old mark
-and its byte. [Marks.antt](proofs/Marks.antt) connects these facts to
-the slice search and write obligations. The public postconditions expose
-`Kept` and `Stored` and account for every added byte. The highest end
-never decreases on success and fits within the final extent on completion.
-The `no_gaps` postcondition of `payload()` proves that every position in
-any returned slice is marked. Its `contents` clause gives the exact slice.
+and its byte. `Covered` also proves the converse direction needed for
+reassembly. Every marked byte after an accepted insert either was marked
+before or lies inside the inserted interval. The public contract records
+alignment, nonempty spans and the final extent. Only a final piece can
+set that extent, which starts at zero.
+
+[Count.antt](specs/Count.antt) defines `population` by counting the true
+marks. Inserting into a vacant range increases the population by exactly
+the length of the range. The slot invariants bind this count to the
+executable counter and place every mark below the highest accepted end.
+Once the final extent is known, it covers that high point. The `gapless`
+theorem proves that the count equals this extent if and only if every
+position before it is occupied.
+
+[Marks.antt](proofs/Marks.antt) discharges the generated obligations for
+initialization, overlap detection, storage and the readiness comparison.
+For an active slot, `ready()` returns true and `payload()` returns a slice
+exactly when the final extent is known and every byte up to it is marked.
+An accepted insert returns Complete exactly when the resulting slot
+satisfies that condition. The `contents` clause gives the exact slice.
 
 [The executable checks](check/src/main.rt) cover edge lengths, malformed
 ranges, gaps, arrival order, foreign keys, overlap and deadline transitions.
-The count test that signals Complete has test coverage. There is no
-separate proof of the global cardinality invariant for this counter
-or of a complete wire-level receiver. Resource
-exhaustion and the caller's clock and flow identity remain outside these
-claims.
+These slot proofs assume a validated fragment description. Packet
+decoding, resource exhaustion, the clock source and uniqueness of live
+flow identities remain outside these claims.
 
 With the [pinned environment](../ci/README.md) run
 

@@ -17,10 +17,10 @@ ci/inputs | cmp - ci/stand/inputs.sha256
 ci/bazel --lockfile_mode=error //:rattler_ip //examples:consumer //driver:driver \
     //forward:rattler_forward //packet:rattler_packet //radix:rattler_radix \
     //datagram:rattler_datagram //fragments:rattler_fragments //fragments/check:fragment_check \
-    //bench_rt:bench_rt @rattle//tools/tracer:tracer 9>&-
+    //bench_rt:bench_rt //bench_rt/construction:construction @rattle//tools/tracer:tracer 9>&-
 check_tools
 cmp bazel-bin/external/rattle+/rattle "$RATTLE_ROOT/build/rattle"
-for binary in examples/consumer driver/driver bench_rt/bench_rt fragments/check/fragment_check external/rattle+/tools/tracer/tracer; do
+for binary in examples/consumer driver/driver bench_rt/bench_rt bench_rt/construction/construction fragments/check/fragment_check external/rattle+/tools/tracer/tracer; do
     test -s "bazel-bin/$binary"
     cmp "bazel-bin/$binary" "bazel-bin/$binary.verdict"
     test ! -s "bazel-bin/$binary.verdict.axioms"

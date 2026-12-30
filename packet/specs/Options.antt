@@ -1,0 +1,32 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌-◌
+from native.Bool use eqb, leb
+from native.List use drop, length
+from std.Bool use Bool, true, false, cond, not, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub padding : List ℕ → Bool
+padding [] = true
+padding (x ∷ xs) = eqb x 0 && padding xs
+
+-- A byte-at-a-time recognizer independent of the parser's slice jumps.
+-- Skip the declared body bytes. A tag other than EOL or NOP starts a
+-- length field including the tag and length octets themselves.
+abbrev pub read : ℕ → Bool → List ℕ → Bool
+read pending want_size [] = eqb pending 0 && not want_size
+read pending want_size (x ∷ xs) =
+    cond (eqb pending 0)
+       (cond want_size
+         (leb 2 x && read (x - 2) false xs)
+         (cond (eqb x 0) (padding xs) (read 0 (not (eqb x 1)) xs)))
+       (read (pending - 1) false xs)
+
+abbrev pub options : List ℕ → Bool
+options = read 0 false
+
+pub skip : (n : ℕ) (xs : List ℕ) →
+    read n false xs ≡ (leb n (length xs) && options (drop n xs))
+skip zero xs = grind_qf
+skip (suc n) [] = grind_qf
+skip (suc n) (x ∷ xs) = grind_qf (skip n xs)

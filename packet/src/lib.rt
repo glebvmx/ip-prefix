@@ -42,17 +42,46 @@ impl<'a> Packet<'a> {
         true
     }
 
-    pub fn header(self) -> &'a [u8] { self.header }
-    pub fn payload(self) -> &'a [u8] { self.payload }
-    pub fn options(self) -> &'a [u8] { self.options }
-    pub fn source(self) -> IpAddr { self.src }
-    pub fn destination(self) -> IpAddr { self.dst }
-    pub fn next_header(self) -> u8 { self.next }
-    pub fn hops(self) -> u8 { self.hops }
+    #[total]
+    pub fn header(self) -> &'a [u8]
+        ensures { result.now ≡ self.header.now }
+    { self.header }
+
+    #[total]
+    pub fn payload(self) -> &'a [u8]
+        ensures { result.now ≡ self.payload.now }
+    { self.payload }
+
+    #[total]
+    pub fn options(self) -> &'a [u8]
+        ensures { result.now ≡ self.options.now }
+    { self.options }
+
+    #[total]
+    pub fn source(self) -> IpAddr
+        ensures { result ≡ self.src }
+    { self.src }
+
+    #[total]
+    pub fn destination(self) -> IpAddr
+        ensures { result ≡ self.dst }
+    { self.dst }
+
+    #[total]
+    pub fn next_header(self) -> u8
+        ensures { result ≡ self.next }
+    { self.next }
+
+    #[total]
+    pub fn hops(self) -> u8
+        ensures { result ≡ self.hops }
+    { self.hops }
 }
 
 #[total]
-fn exact(actual: usize, declared: usize) -> Result<(), Error> {
+fn exact(actual: usize, declared: usize) -> Result<(), Error>
+    ensures { result ≡ Ok tt ↔ actual ≡ declared }
+{
     if actual < declared { Err(Error::Truncated) }
     else if actual > declared { Err(Error::Length) }
     else { Ok(()) }
@@ -60,7 +89,9 @@ fn exact(actual: usize, declared: usize) -> Result<(), Error> {
 
 // Validate lengths only. No option is executed by the parser.
 #[total]
-fn ipv4_options(mut bytes: &[u8]) -> Result<(), Error> {
+fn ipv4_options(mut bytes: &[u8]) -> Result<(), Error>
+    ensures { result ≡ Ok tt ↔ specs.options bytes.now ≡ true }
+{
     while let Some((&kind, rest)) = bytes.split_first() {
         if kind == 0 {
             for byte in rest {
@@ -71,9 +102,9 @@ fn ipv4_options(mut bytes: &[u8]) -> Result<(), Error> {
         if kind == 1 {
             bytes = rest;
         } else {
-            let Some(&n) = rest.first() else { return Err(Error::OptionLength); };
+            let Some((&n, body)) = rest.split_first() else { return Err(Error::OptionLength); };
             if n < 2 { return Err(Error::OptionLength); }
-            let Some(tail) = bytes.get(n as usize..) else { return Err(Error::OptionLength); };
+            let Some(tail) = body.get(n as usize - 2..) else { return Err(Error::OptionLength); };
             bytes = tail;
         }
     }
@@ -84,6 +115,10 @@ fn ipv4_options(mut bytes: &[u8]) -> Result<(), Error> {
 pub fn parse(raw: &[u8]) -> Result<Packet<'_>, Error>
     ensures lossless { (p : _) → result ≡ Ok p → p.raw.now ≡ raw.now }
     ensures partition { (p : _) → result ≡ Ok p → length p.header.now + length p.payload.now ≡ length raw.now }
+    ensures bytes { (p : _) → result ≡ Ok p → raw.now ≡ p.header.now ++ p.payload.now }
+    ensures fields { (p : _) → result ≡ Ok p → specs.View raw.now p.header.now p.options.now p.src p.dst p.hops p.next }
+    ensures accepts4 { (e : _) → result ≡ Err e → (n : ℕ) → ¬ specs.Frame4 raw.now n }
+    ensures accepts6 { (e : _) → result ≡ Err e → (first : ℕ) → ¬ specs.Frame6 raw.now first }
 {
     let Some(&first) = raw.first() else { return Err(Error::Truncated); };
     match first >> 4 {
@@ -126,6 +161,12 @@ pub fn extension(kind: u8, data: &[u8]) -> Result<Option<Extension<'_>>, Error>
     ensures progress { (e : _) → result ≡ Ok (Some e) → length e.rest.now < length data.now }
     ensures bounds { (e : _) → result ≡ Ok (Some e) → length e.bytes.now + length e.rest.now ≡ length data.now }
     ensures minimum { (e : _) → result ≡ Ok (Some e) → 8 ≤ length e.bytes.now }
+    ensures bytes { (e : _) → result ≡ Ok (Some e) → data.now ≡ e.bytes.now ++ e.rest.now }
+    ensures tag { (e : _) → result ≡ Ok (Some e) → e.kind ≡ kind }
+    ensures first { (e : _) → result ≡ Ok (Some e) → specs.get_elem? data.now 0 ≡ Some e.next }
+    ensures prefix { (e : _) → result ≡ Ok (Some e) → specs.get_elem? e.bytes.now 0 ≡ Some e.next }
+    ensures fragment { (e : _) → result ≡ Ok (Some e) → kind ≡ 44 → length e.bytes.now ≡ 8 }
+    ensures extent { (e : _) → result ≡ Ok (Some e) → specs.Extent kind data.now (length e.bytes.now) }
 {
     if !matches!(kind, 0 | 43 | 44 | 51 | 60) { return Ok(None); }
     if data.len() < 2 { return Err(Error::Truncated); }
@@ -228,8 +269,13 @@ pub fn forward(raw: &mut [u8]) -> Result<(), Error>
 
 /// Construct an unfragmented datagram with zero class, flow label and ID.
 /// IPv4 options include padding. IPv6 extensions are part of the payload.
+#[total]
 pub fn build(src: IpAddr, dst: IpAddr, hops: u8, proto: u8, options: &[u8], payload: &[u8])
     -> Result<Vec<u8>, Error>
+    ensures bytes {
+        (out : _) → result ≡ Ok out →
+        specs.Serialized src dst hops proto options.now payload.now out }
+    ensures rejected { (e : _) → result ≡ Err e → ¬ specs.Admissible src dst options.now payload.now }
 {
     match (src, dst) {
         (IpAddr::V4(s), IpAddr::V4(d)) => {
@@ -237,30 +283,29 @@ pub fn build(src: IpAddr, dst: IpAddr, hops: u8, proto: u8, options: &[u8], payl
             ipv4_options(options)?;
             let size = 20 + options.len();
             if payload.len() > 65535 - size { return Err(Error::Length); }
-            let mut out = vec![0u8; 20];
-            out[0] = 0x45 + (options.len() / 4) as u8;
-            out[2..4].copy_from_slice(&((payload.len() + size) as u16).to_be_bytes());
-            out[8] = hops;
-            out[9] = proto;
-            out[12..16].copy_from_slice(&s.octets());
-            out[16..20].copy_from_slice(&d.octets());
-            out.extend_from_slice(options);
+            let n = size + payload.len();
+            let mut out = Vec::with_capacity(n);
+            out.extend_from_bytes(&[0x45 + (options.len() / 4) as u8, 0]);
+            out.extend_from_bytes(&(n as u16).to_be_bytes());
+            out.extend_from_bytes(&[0, 0, 0, 0, hops, proto, 0, 0]);
+            out.extend_from_bytes(&s.to_bits().to_be_bytes());
+            out.extend_from_bytes(&d.to_bits().to_be_bytes());
+            out.extend_from_bytes(options);
             let check = checksum(&out);
             out[10..12].copy_from_slice(&check.to_be_bytes());
-            out.extend_from_slice(payload);
+            out.extend_from_bytes(payload);
             Ok(out)
         }
         (IpAddr::V6(s), IpAddr::V6(d)) => {
             if !options.is_empty() { return Err(Error::OptionLength); }
             if payload.len() > 65535 { return Err(Error::Length); }
-            let mut out = vec![0u8; 40];
-            out[0] = 0x60;
-            out[4..6].copy_from_slice(&(payload.len() as u16).to_be_bytes());
-            out[6] = proto;
-            out[7] = hops;
-            out[8..24].copy_from_slice(&s.octets());
-            out[24..40].copy_from_slice(&d.octets());
-            out.extend_from_slice(payload);
+            let mut out = Vec::with_capacity(40 + payload.len());
+            out.extend_from_bytes(&[0x60, 0, 0, 0]);
+            out.extend_from_bytes(&(payload.len() as u16).to_be_bytes());
+            out.extend_from_bytes(&[proto, hops]);
+            out.extend_from_bytes(&s.to_bits().to_be_bytes());
+            out.extend_from_bytes(&d.to_bits().to_be_bytes());
+            out.extend_from_bytes(payload);
             Ok(out)
         }
         _ => Err(Error::Version),
