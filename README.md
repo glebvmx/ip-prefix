@@ -3,8 +3,9 @@
 [Русский](README.ru.md) · [Integration](docs/INTEGRATION.md) · [Design](DESIGN.md) · [Proofs](PROOFS.md) · [RFC coverage](docs/RFC.md)
 
 A deterministic IPv4 and IPv6 library for [Rattler](https://github.com/glebvmx/rattler).
-Use one address type and one prefix implementation for BGP, ARP, ACLs,
-HOP NOS interfaces and HOP NOS Core policies. The library has no Go
+BGP, ARP and ACLs can share one address type and prefix implementation.
+Rattler NOS is the planned consumer for interface addresses and routing
+policies. The library has no Go
 runtime dependency. Go supplies an independent reference and measurements.
 
 ## Using the library
