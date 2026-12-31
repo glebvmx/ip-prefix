@@ -3,7 +3,7 @@
 #![dialect(Rattle)]
 #![never_panics]
 
-use rattler_ip::{IpAddr, from_octets};
+use rattler_ip::{IpAddr, Ipv4Addr, from_octets};
 use rattler_forward::{checksum, decrement, replace_word};
 ghost { from Rattle.rattler_packet.types use Error };
 
@@ -318,7 +318,39 @@ pub fn forward(raw: &mut [u8]) -> Result<(), Error>
     Ok(())
 }
 
-/// Construct an unfragmented datagram with zero class, flow label and ID.
+/// Build an unfragmented IPv4 datagram, including ID and DF in the checksum.
+/// Before sending, check the MTU, use a nonzero TTL and ensure ID uniqueness
+/// for the source, destination and protocol when DF is clear (RFC 6864 §4.3).
+#[total]
+pub fn build_ipv4(src: Ipv4Addr, dst: Ipv4Addr, ttl: u8, proto: u8, id: u16, df: bool,
+                  options: &[u8], payload: &[u8]) -> Result<Vec<u8>, Error>
+    ensures bytes {
+        (out : _) → result ≡ Ok out →
+        specs.Serialized4 src dst ttl proto id df options.now payload.now out }
+    ensures rejected { (e : _) → result ≡ Err e → ¬ specs.Admissible4 options.now payload.now }
+{
+    if options.len() > 40 || options.len() % 4 != 0 { return Err(Error::OptionLength); }
+    ipv4_options(options)?;
+    let size = 20 + options.len();
+    if payload.len() > 65535 - size { return Err(Error::Length); }
+    let n = size + payload.len();
+    let mut out = Vec::with_capacity(n);
+    out.extend_from_bytes(&[0x45 + (options.len() / 4) as u8, 0]);
+    out.extend_from_bytes(&(n as u16).to_be_bytes());
+    out.extend_from_bytes(&id.to_be_bytes());
+    let flags = if df { 0x40u8 } else { 0 };
+    out.extend_from_bytes(&[flags, 0, ttl, proto, 0, 0]);
+    out.extend_from_bytes(&src.to_bits().to_be_bytes());
+    out.extend_from_bytes(&dst.to_bits().to_be_bytes());
+    out.extend_from_bytes(options);
+    let check = checksum(&out);
+    out[10..12].copy_from_slice(&check.to_be_bytes());
+    out.extend_from_bytes(payload);
+    Ok(out)
+}
+
+/// Construct a template with zero class, flow label, ID and DF.
+/// Use build_ipv4 to select ID and DF for direct IPv4 transmission.
 /// IPv4 options include padding. IPv6 extensions are part of the payload.
 #[total]
 pub fn build(src: IpAddr, dst: IpAddr, hops: u8, proto: u8, options: &[u8], payload: &[u8])
@@ -329,24 +361,7 @@ pub fn build(src: IpAddr, dst: IpAddr, hops: u8, proto: u8, options: &[u8], payl
     ensures rejected { (e : _) → result ≡ Err e → ¬ specs.Admissible src dst options.now payload.now }
 {
     match (src, dst) {
-        (IpAddr::V4(s), IpAddr::V4(d)) => {
-            if options.len() > 40 || options.len() % 4 != 0 { return Err(Error::OptionLength); }
-            ipv4_options(options)?;
-            let size = 20 + options.len();
-            if payload.len() > 65535 - size { return Err(Error::Length); }
-            let n = size + payload.len();
-            let mut out = Vec::with_capacity(n);
-            out.extend_from_bytes(&[0x45 + (options.len() / 4) as u8, 0]);
-            out.extend_from_bytes(&(n as u16).to_be_bytes());
-            out.extend_from_bytes(&[0, 0, 0, 0, hops, proto, 0, 0]);
-            out.extend_from_bytes(&s.to_bits().to_be_bytes());
-            out.extend_from_bytes(&d.to_bits().to_be_bytes());
-            out.extend_from_bytes(options);
-            let check = checksum(&out);
-            out[10..12].copy_from_slice(&check.to_be_bytes());
-            out.extend_from_bytes(payload);
-            Ok(out)
-        }
+        (IpAddr::V4(s), IpAddr::V4(d)) => build_ipv4(s, d, hops, proto, 0, false, options, payload),
         (IpAddr::V6(s), IpAddr::V6(d)) => {
             if !options.is_empty() { return Err(Error::OptionLength); }
             if payload.len() > 65535 { return Err(Error::Length); }

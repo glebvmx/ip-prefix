@@ -168,7 +168,7 @@ Forwarding at one remaining hop must return expiry without changing bytes.
 
 | Target under `@rattler_ip//` | Use |
 |---|---|
-| [packet:rattler_packet](../packet/src/lib.rt) | `parse`, `Packet::emit_into`, `build`, `walk`, `extension`, `forward` |
+| [packet:rattler_packet](../packet/src/lib.rt) | `parse`, `Packet::emit_into`, `build`, `build_ipv4`, `walk`, `extension`, `forward` |
 | [forward:rattler_forward](../forward/README.md) | Standalone checksum, word replacement, hop decrement |
 | [datagram:rattler_datagram](../datagram/src/lib.rt) | `fragment`, `part`, synchronous `reassemble` |
 | [fragments:rattler_fragments](../fragments/README.md) | Span planning and bounded streaming slots |
@@ -181,6 +181,15 @@ For IPv6 invoke `walk` with an explicit limit and enforce local option
 and protocol policy before dispatch. Noninitial fragments have no
 independently parseable transport header.
 
+For direct IPv4 transmission in the source tree, use
+`build_ipv4(src, dst, ttl, proto, id, df, options, payload)` with
+`Ipv4Addr` endpoints. This API was added after the 0.6.0 archive.
+Check that the complete datagram fits the IP MTU and choose a nonzero TTL.
+When DF is clear, use a unique ID for each source, destination and
+protocol within the maximum datagram lifetime. The builder computes
+the checksum after setting both fields. Keep `build` for zero-ID,
+DF-clear templates, including input to source fragmentation.
+
 Only a source should fragment IPv6. Call `fragment` only when the packet
 is larger than the chosen IP MTU. Pass a unique ID for that datagram.
 A forwarding router must handle an oversized IPv6 datagram according to
@@ -192,7 +201,7 @@ slot table.
 
 ## Forwarding fragments
 
-The source tree includes two changes since the 0.6.0 archive. IPv6
+Fragment handling has two changes since the 0.6.0 archive. IPv6
 reassembly permits varying Fragment Next Header values. DCCP-Listen
 is recognized with X set and Data Offset of at least five words.
 

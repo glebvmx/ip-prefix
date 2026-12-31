@@ -16,6 +16,8 @@ const (
 	opForward
 	opWalk
 	opBuild
+
+	opBuildIPv4 byte = 20
 )
 
 var (
@@ -135,6 +137,48 @@ func (d driver) buildPacket(t *testing.T, src, dst netip.Addr, hops, proto byte,
 		d.inspectPacket(t, out)
 	}
 	return out
+}
+
+func TestDriverBuildIPv4(t *testing.T) {
+	d := startDriver(t)
+	check := func(ttl byte, id uint16, df bool, opts, data []byte) {
+		t.Helper()
+		req := append(addrBytes(v4src), addrBytes(v4dst)...)
+		req = append(req, ttl, 253, byte(len(opts)))
+		req = append(req, opts...)
+		req = binary.BigEndian.AppendUint16(req, id)
+		req = append(req, flag(df))
+		req = append(req, data...)
+
+		want := encodePacket(v4src, v4dst, ttl, 253, opts, data)
+		if want == nil {
+			d.check(t, opBuildIPv4, req, 1, nil)
+			return
+		}
+		binary.BigEndian.PutUint16(want[4:], id)
+		if df {
+			binary.BigEndian.PutUint16(want[6:], 0x4000)
+		}
+		refreshIPv4Checksum(want)
+		got := relayReply(t, d, opBuildIPv4, req, want)
+		if wireChecksum(got[:20+len(opts)]) != 0 {
+			t.Fatal("invalid IPv4 header checksum")
+		}
+		d.inspectPacket(t, got)
+	}
+
+	for _, df := range []bool{false, true} {
+		for _, id := range []uint16{0, 0x12ff, 0x1300, 0xffff} {
+			check(64, id, df, nil, nil)
+			// A 1,500-byte datagram including the four-byte option.
+			check(2, id, df, []byte{0x94, 4, 0, 0}, bytes.Repeat([]byte{0xa5}, 1476))
+		}
+		check(1, 7, df, make([]byte, 40), make([]byte, 65535-60))
+		check(1, 7, df, make([]byte, 40), make([]byte, 65536-60))
+		check(64, 7, df, []byte{0x94, 1, 0, 0}, nil)
+		check(64, 7, df, []byte{1}, nil)
+		check(64, 7, df, make([]byte, 44), nil)
+	}
 }
 
 func headerLength(raw []byte) int {

@@ -41,38 +41,51 @@ View bs hdr opts src dst ttl proto =
      × (get_elem? bs 7 ≡ some ttl) × (get_elem? bs 6 ≡ some proto))
 
 -- Wire order. Addresses are represented by their unsigned integer values.
-abbrev pub header4 : ℕ → ℕ → ℕ → ℕ → Octets → ℕ → ℕ → Octets
-header4 src dst hops proto opts bytes check =
+abbrev pub header4_fields : ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Octets → ℕ → ℕ → Octets
+header4_fields src dst ttl proto id df opts bytes check =
     [ 69 + length opts / 4, 0 ] ++ big_endian 2 (20 + length opts + bytes)
-    ++ [ 0, 0, 0, 0, hops, proto ] ++ big_endian 2 check
+    ++ big_endian 2 id ++ [ cond df 64 0, 0, ttl, proto ] ++ big_endian 2 check
     ++ big_endian 4 src ++ big_endian 4 dst ++ opts
 
+abbrev pub wire4_fields : ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Octets → Octets → Octets
+wire4_fields src dst ttl proto id df opts body =
+    let hdr = header4_fields src dst ttl proto id df opts (length body) in
+    hdr (checked (raw true (hdr 0))) ++ body
+
+-- The original template builder always clears ID and DF.
+abbrev pub header4 : ℕ → ℕ → ℕ → ℕ → Octets → ℕ → ℕ → Octets
+header4 src dst ttl proto = header4_fields src dst ttl proto 0 false
+
 abbrev pub wire4 : ℕ → ℕ → ℕ → ℕ → Octets → Octets → Octets
-wire4 src dst hops proto opts body =
-    let empty = header4 src dst hops proto opts (length body) 0 in
-    let check = checked (raw true empty) in
-    header4 src dst hops proto opts (length body) check ++ body
+wire4 src dst ttl proto = wire4_fields src dst ttl proto 0 false
 
 abbrev pub wire6 : ℕ → ℕ → ℕ → ℕ → Octets → Octets
 wire6 src dst hops proto body =
     [ 96, 0, 0, 0 ] ++ big_endian 2 (length body) ++ [ proto, hops ]
     ++ big_endian 16 src ++ big_endian 16 dst ++ body
 
-abbrev pub Serialized : Addr → Addr → ℕ → ℕ → Octets → Octets → Octets → Type 0
-Serialized (inl src) (inl dst) hops proto opts body out =
+abbrev pub Serialized4 : ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Octets → Octets → Octets → Type 0
+Serialized4 src dst ttl proto id df opts body out =
     (length opts ≤ 40) × (length opts % 4 ≡ 0) × (options opts ≡ true)
     × (length out ≡ 20 + length opts + length body) × (length out ≤ 65535)
-    × (out ≡ wire4 src dst hops proto opts body)
+    × (out ≡ wire4_fields src dst ttl proto id df opts body)
+
+abbrev pub Serialized : Addr → Addr → ℕ → ℕ → Octets → Octets → Octets → Type 0
+Serialized (inl src) (inl dst) hops proto opts body out =
+    Serialized4 src dst hops proto 0 false opts body out
 Serialized (inr src) (inr dst) hops proto opts body out =
     (opts ≡ []) × (length body ≤ 65535) × (length out ≡ 40 + length body)
     × (out ≡ wire6 src dst hops proto body)
 Serialized (inl _) (inr _) _ _ _ _ _ = ⊥
 Serialized (inr _) (inl _) _ _ _ _ _ = ⊥
 
-abbrev pub Admissible : Addr → Addr → Octets → Octets → Type 0
-Admissible (inl _) (inl _) opts body =
+abbrev pub Admissible4 : Octets → Octets → Type 0
+Admissible4 opts body =
    (length opts ≤ 40) × (length opts % 4 ≡ 0) × (options opts ≡ true)
    × (20 + length opts + length body ≤ 65535)
+
+abbrev pub Admissible : Addr → Addr → Octets → Octets → Type 0
+Admissible (inl _) (inl _) opts body = Admissible4 opts body
 Admissible (inr _) (inr _) opts body = (opts ≡ []) × (length body ≤ 65535)
 Admissible (inl _) (inr _) _ _ = ⊥
 Admissible (inr _) (inl _) _ _ = ⊥
