@@ -70,7 +70,7 @@ commit once with `ci/package "$COMMIT" "$NEW_DELIVERY_DIR"`. Preserve the
 resulting digest separately. Verify that exact file in a new Bazel module.
 
 ```bash
-ci/consumer "$NEW_DELIVERY_DIR/rattler_ip-0.6.0.tar.gz" "$RELEASE_SHA256" "$NEW_WORKSPACE"
+ci/consumer "$NEW_DELIVERY_DIR/rattler_ip-0.6.1.tar.gz" "$RELEASE_SHA256" "$NEW_WORKSPACE"
 ```
 
 Use absolute paths. This checks the archive's identity, external module
