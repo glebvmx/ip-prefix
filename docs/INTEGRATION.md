@@ -121,7 +121,7 @@ packet. A malformed rule must reach the caller's validation error path.
 A false membership result alone cannot distinguish an invalid length from
 a valid miss. Preserve first-match ordering and any rule identifiers.
 
-## 4. HOP NOS interface addresses
+## 4. Interface addresses for Rattler NOS
 
 Use `parse_prefix` like Go's `netip.ParsePrefix`. A parsed
 `192.0.2.17/24` retains the interface address. Store it separately from
@@ -134,7 +134,7 @@ The mapped address `::ffff:192.0.2.17` stays IPv6. IPv4 membership and
 LPM exclude it unless the caller deliberately converts it with `unmap`.
 Apply such a conversion only when that interface's policy requires it.
 
-## 5. HOP NOS Core policy input
+## 5. IPv4 policy input for Rattler NOS
 
 The example’s `policy_prefix` adapter applies a stricter policy at the
 input boundary. A bare IPv4 address becomes a host prefix. An explicit
@@ -275,9 +275,14 @@ UDP-Lite header, SCTP common header and DCCP header including its options.
 A partial or impossible header that used to pass as opaque can now fail.
 Validate transport semantics and checksums after reconstruction.
 
-## HOP NOS Core deployment boundary
+## Release history
 
-This release leaves HOP NOS Core unchanged. Keep the strict IPv4 policy
+Version 0.6.0 left HOP NOS Core unchanged.
+
+## Planned integration with Rattler NOS
+
+The examples above exercise library calls. Integration with Rattler NOS
+still needs a test on an isolated router. Keep the strict IPv4 policy
 adapter separate from packet handling. Partition live slots by routing
 domain and ingress policy, then check the source, destination and ID
 via the slot API. For IPv4 also check Protocol.

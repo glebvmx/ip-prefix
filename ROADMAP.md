@@ -84,6 +84,10 @@ Record the commit and check results before marking a behavior item done.
 
 ## Further work
 
+- Test the [Rattler NOS adapter](docs/INTEGRATION.md#planned-integration-with-rattler-nos)
+  with IPv4 and IPv6 interface addresses. Compare connected routes and
+  longest-prefix matches against Go, including rejected policy inputs.
+
 - Evaluate guarded descent in native Rattler. Require equivalence to
   reference LPM and measured construction, lookup and memory costs
   before changing the production index.
