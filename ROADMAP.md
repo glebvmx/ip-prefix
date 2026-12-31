@@ -84,10 +84,18 @@ and 1 with either checksum. At TTL 2 only a valid header advanced the
 packet. All five errors preserved every byte. All 31 digests matched
 and three fuzzers completed 1,395,968 executions.
 
-- [ ] **F6 · P2 · IPv4 duplicates.** Document the strict overlap policy
+- [x] **F6 · P2 · IPv4 duplicates.** Document the strict overlap policy
   separately for each family. Test identical duplicates and partial
   overlaps independently, including cleanup of the streaming slot.
   Keep ambiguous overlaps rejected.
+
+F6 passed [public CI](https://github.com/glebvmx/rattler-ip/actions/runs/53027665881)
+and [stand verification at 501b881](https://github.com/glebvmx/rattler-ip/commit/501b881ea2375c8bf4d8c8446a818fde3784844b).
+The [batch tests](oracle/fragment_test.go) rejected exact duplicates and
+gap-free partial overlaps in both families. The [streaming checks](fragments/check/src/main.rt)
+confirmed that an overlap closes an incomplete slot and leaves no payload.
+All 31 digests matched and three fuzzers completed 1,468,012 executions.
+
 - [ ] **F7 · P2 · Proof and test gaps.** Check exact mapped and unmapped
   addresses against Go. Specify the bytes of mask and last, CIDR text
   boundaries and the conditions for successful source fragmentation
