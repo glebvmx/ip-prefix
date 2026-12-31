@@ -112,10 +112,11 @@ flow4 h copied payload link id off more shape small =
 
 -- For a single IPv6 Fragment header, the original Next Header byte
 -- moves from offset 6 to offset 40. Its identification starts at 44.
-flow6 : (h payload : Bytes) (link id off : ℕ) (more : Bool)
+pub flow6 : (h payload : Bytes) (link id off : ℕ) (more : Bool)
     → length h ≡ 40 → link ≡ 6 → id < 4294967296
     → let frame = wire (fragment_header h false link id off more) payload false in
         ((desc false frame).key ≡ source_key false h id) × (byte frame 1 ≡ byte h 1)
+        × (byte frame 40 ≡ byte h 6)
 flow6 h payload link id off more size at small =
     let head = set h link 44 in
     let base = head ++ [ byte h link ] in
@@ -146,6 +147,9 @@ flow6 h payload link id off more size at small =
         λ j fits away. kept j (omega only fits) away
             ∙ get_or-append head [ byte h link ] 0 j (omega only (fits, a))
             ∙ get_or-set-ne h link j 44 0 (omega only (at, away)) in
+    let next : byte frame 40 ≡ byte h 6 =
+        kept 40 omega omega ∙ get_or-append_right head [ byte h link ] 0 40 (omega only a)
+            ∙ ap (byte [ byte h link ]) {y = 0} (omega only a) ∙ ap (byte h) at in
     let octet : (i : ℕ) → i < 4 → byte frame (44 + i) ≡ byte number i =
         λ i fit. saved (44 + i) (omega only fit) omega
             ∙ get_or-append_right part number 0 (44 + i) (omega only d)
@@ -156,7 +160,7 @@ flow6 h payload link id off more size at small =
                    (λ i start end. original i (omega only end) (omega only start)) in
     let dst = address frame h 24 40 (omega only room) (omega only size)
                    (λ i start end. original i end (omega only start)) in
-    (grind only (src, dst, read), original 1 omega omega)
+    (grind only (src, dst, read), original 1 omega omega, next)
 
 pub flow : (v4 : Bool) (h copied payload : Bytes) (link id off : ℕ) (more : Bool)
     → Shape v4 h copied link → id < 4294967296 → (v4 ≡ true → id < 65536)
@@ -165,4 +169,5 @@ pub flow : (v4 : Bool) (h copied payload : Bytes) (link id off : ℕ) (more : Bo
 flow true h copied payload link id off more shape _ short =
     flow4 h copied payload link id off more shape (short refl)
 flow false h copied payload link id off more shape small _ =
-    flow6 h payload link id off more shape.0 shape.1 small
+    let facts = flow6 h payload link id off more shape.0 shape.1 small in
+    (facts.0, facts.1)

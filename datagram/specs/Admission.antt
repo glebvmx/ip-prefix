@@ -30,7 +30,7 @@ from Rattle.rattler_datagram.specs.Send use Cuts, Split, begin, append, template
 from Rattle.rattler_datagram.specs.Transit use Supported, head, plan, transit
 from Rattle.rattler_datagram.specs.Offsets use
     Shape, keep, size_put, final4, read_word, append_word, read_exact
-from Rattle.rattler_datagram.specs.Flow use flow
+from Rattle.rattler_datagram.specs.Flow use flow6
 
 abbrev pub Origin : Bool → Bytes → Bytes → ℕ → Type 0
 Origin true h body mtu =
@@ -122,7 +122,7 @@ readable6 h body payload mtu id off more origin size width positive aligned fits
     let frame = wire (fragment_header h false 6 id off more) payload false in
     let info = framing6 h payload id off more size origin.2 in
     let shape : Shape false h [] 6 = (size, refl) in
-    let keyed = flow false h [] payload 6 id off more shape width grind_qf in
+    let fields = flow6 h payload 6 id off more size refl width in
     let read = read_exact h [] payload false 6 id off more shape aligned
         (omega only (positive, fits, origin.1)) in
     let marked : bit_and (word frame 42) 65528 ≡ off = grind only read.0 in
@@ -133,7 +133,7 @@ readable6 h body payload mtu id off more origin size width positive aligned fits
         omega only (bits.0, marked, final none, origin.0, info.0, limit) in
     let suffix = drop 40 frame in
     let next : byte suffix 0 ≡ byte h 6 =
-        get_or-drop 40 frame 0 0 ∙ (grind only keyed.0) in
+        get_or-drop 40 frame 0 0 ∙ fields.2 in
     let word_at : flags suffix ≡ word frame 42 =
         grind only (get_or-drop 40 frame 2 0, get_or-drop 40 frame 3 0) in
     let len : length suffix ≡ 8 + length payload = omega only (length-drop 40 frame, info.0) in

@@ -169,13 +169,13 @@ uniqueness and transport semantics are caller responsibilities.
 [Delivery tests](../oracle/delivery_test.go) check 1,680 permutations
 and 59,520 incomplete, duplicate or substituted batches. The [hop
 matrix](../oracle/relay_test.go) compares the compiled sender, forwarder
-and receiver with independent Go bytes. Sixteen fixtures cover five
-hop counts and four ECN values. Of the 320 cases, 128 expire. Live
+and receiver with independent Go bytes. Seventeen fixtures cover five
+hop counts and four ECN values. Of the 340 cases, 136 expire. Live
 cases exercise all 24 orders of four frames and every CE subset for
-both ECT codepoints. This gives 39,168 successful assemblies of
-forwarded fragments and 48,384 inconsistent ECN rejections. Separate
-checks reject 56 altered keys or offsets and 26 batches with truncated
-first headers. They accept 14 changes to noninitial Fragment Next Header
+both ECT codepoints. This gives 41,616 successful assemblies of
+forwarded fragments and 51,408 inconsistent ECN rejections. Separate
+checks reject 60 altered keys or offsets and 28 batches with truncated
+first headers. They accept 15 changes to noninitial Fragment Next Header
 in two orders each. [Chain budget tests](../oracle/relay_test.go) exercise the walk limits.
 [Other tests](../oracle/fragment_test.go) cover maximum batches and
 [upper-layer bounds](../docs/RFC.md).

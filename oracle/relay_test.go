@@ -222,6 +222,7 @@ func TestDriverFragmentRelay(t *testing.T) {
 		{"extensions-SCTP", hop, dest, 132, 12},
 		{"extensions-TCP", hop, dest, 6, 24},
 		{"extensions-DCCP", hop, dest, 33, 28},
+		{"extensions-DCCP-Listen", hop, dest, 33, 20},
 		{"direct-TCP", nil, nil, 6, 24},
 		{"direct-SCTP", nil, nil, 132, 12},
 		{"dest-routing", chain6{{60, 16}, {43, 24}}, dest, 6, 60},
@@ -246,6 +247,9 @@ func TestDriverFragmentRelay(t *testing.T) {
 			h[12] = byte(test.size/4) << 4
 		case 33:
 			h[4], h[8] = byte(test.size/4), 5 // Data, extended sequence number
+			if test.name == "extensions-DCCP-Listen" {
+				h[8] = 0x15 // Listen, extended sequence number
+			}
 		}
 		tc := fragmentCase{
 			v6: true, repeated: test.before, proto: next,

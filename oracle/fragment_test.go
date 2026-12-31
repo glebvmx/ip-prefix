@@ -359,6 +359,7 @@ func TestDriverIPv6UpperBoundaries(t *testing.T) {
 		check(t, proto, upper, room-1, false)
 		check(t, proto, upper, room, true)
 		check(t, proto, upper, room+7, true)
+		check(t, proto, upper, room+8, true) // next aligned span
 	}
 	t.Run("UDP-Lite", func(t *testing.T) { boundary(t, 136, 8, make([]byte, 40)) })
 	t.Run("SCTP", func(t *testing.T) { boundary(t, 132, 12, make([]byte, 40)) })
@@ -392,6 +393,7 @@ func TestDriverIPv6UpperBoundaries(t *testing.T) {
 		}
 	}
 	t.Run("DCCP-options", func(t *testing.T) {
+		boundary(t, 33, 24, dccp(6, 0x15, 56)) // Listen, exactly three eight-byte units
 		boundary(t, 33, 28, dccp(7, 0x15, 56)) // Listen with options
 		boundary(t, 33, 20, dccp(5, 4, 56))
 		boundary(t, 33, 28, dccp(7, 5, 56))
