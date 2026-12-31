@@ -31,13 +31,9 @@ ChainFrames at link (x ∷ xs) = Extended x (desc_at x at link) × ChainFrames a
 abbrev pub at6 : Plan → ℕ → ℕ → Bool → Journey
 at6 p at link ce = record { plan = p; read = λ xs. desc_at xs at link; ce = ce }
 
--- The first byte of Fragment contains the original protocol of the
--- split point, which may differ from the base header's Next Header.
+-- The location of the restored link does not affect IPv6 identity.
 abbrev pub key_at : Bytes → ℕ → ℕ → Key
-key_at h link id = record {
-    src = (source_key false h id).src; dst = (source_key false h id).dst;
-    id = id; protocol = byte h link
-}
+key_at h _ id = source_key false h id
 
 abbrev pub plan6 : Bytes → Bytes → ℕ → ℕ → List Bytes → Plan
 plan6 h body link id frames = record {
@@ -122,7 +118,7 @@ read_at h payload link id off more room site inside small align limit =
     let dst = address x h 24 40 (omega only (total, room)) room
         (λ i lo hi. original i hi (omega only lo)) in
     (grind only (bits, flags.1), grind only (bits, flags.2), bytes,
-     grind only (src, dst, serial, next), original 1 omega omega, total, bits, next,
+     grind only (src, dst, serial), original 1 omega omega, total, bits, next,
      kept link inside (omega only site) ∙ get_or-set_same h link 44 0 inside,
      λ j fits away free. kept j fits (omega only free) ∙ get_or-set-ne h link j 44 0 (omega only away))
 

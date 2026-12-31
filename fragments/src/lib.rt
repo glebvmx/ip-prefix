@@ -70,13 +70,16 @@ fn same_addr(a: IpAddr, b: IpAddr) -> bool
 }
 
 impl FlowKey {
+    /// IPv4 includes Protocol. IPv6 uses just addresses and ID (RFC 8200 §4.5).
+    /// Keep the fragment's Next Header separately for offset-zero restoration.
     pub fn new(src: IpAddr, dst: IpAddr, id: u32, protocol: u8) -> Option<FlowKey>
         ensures success { specs.ValidKey src dst id → result ≢ None }
         ensures key {
             (k : specs.Key) → result ≡ Some k →
-            k ≡ record { src = src; dst = dst; id = id; protocol = protocol } }
+            k ≡ record { src = src; dst = dst; id = id; protocol = cond (specs.is_v4 src) protocol 0 } }
     {
         if src.is_ipv4() != dst.is_ipv4() || (src.is_ipv4() && id > 65535) { return None; }
+        let protocol = if src.is_ipv4() { protocol } else { 0 };
         Some(FlowKey { src, dst, id, protocol })
     }
 

@@ -80,11 +80,11 @@ fn isolation() -> Option<bool> {
         && !slot.expire(20))
 }
 
-fn overlap(key: FlowKey) -> Option<bool> {
+fn overlap(key: FlowKey, different_next: FlowKey) -> Option<bool> {
     for offset in [0usize, 8] {
         let mut slot = Reassembly::new(key, 32, 10)?;
         if !matches!(slot.insert(key, 0, true, b"abcdefghijklmnop", 0), Status::Pending)
-            || !matches!(slot.insert(key, offset, true, b"qrstuvwxyz012345", 1), Status::Overlap)
+            || !matches!(slot.insert(different_next, offset, true, b"qrstuvwxyz012345", 1), Status::Overlap)
             || !matches!(slot.insert(key, 16, false, b"xyz", 2), Status::Closed)
             || slot.payload().is_some()
         {
@@ -170,7 +170,8 @@ fn main() -> u8 {
     let Some(src) = parse_addr("2001:db8::1") else { return 4; };
     let Some(dst) = parse_addr("2001:db8::2") else { return 4; };
     let Some(key) = FlowKey::new(src, dst, u32::MAX, 17) else { return 4; };
-    if overlap(key) != Some(true) { return 5; }
+    let Some(other) = FlowKey::new(src, dst, u32::MAX, 6) else { return 4; };
+    if overlap(key, key) != Some(true) || overlap(key, other) != Some(true) { return 5; }
     if malformed(key) != Some(true) { return 6; }
     if expiry(key) != Some(true) { return 7; }
     if permutations() != Some(true) { return 8; }

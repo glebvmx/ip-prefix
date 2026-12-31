@@ -17,7 +17,7 @@ desc_at xs at link =
     let flags = word xs (at + 2) in
     record {
         key = record { src = (key6 xs).src; dst = (key6 xs).dst;
-                       id = identifier xs (at + 4); protocol = byte xs at };
+                       id = identifier xs (at + 4); protocol = 0 };
         offset = bit_and flags 65528; more = not (eqb (bit_and flags 1) 0);
         bytes = drop (at + 8) xs; base = take at xs; link = link; next = byte xs at
     }
