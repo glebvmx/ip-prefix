@@ -98,8 +98,9 @@ repeats headers through Routing, or Hop-by-Hop alone if present without
 Routing. The previous Next Header field points to Fragment. The split
 keeps the complete extension chain and known upper-layer headers in
 fragment zero. The first-fragment checks cover TCP, UDP, ICMPv6,
-UDP-Lite, SCTP common headers and DCCP Data Offset. For other
-protocols the caller must enforce the required boundary. Refragmentation
+UDP-Lite, SCTP common headers, DCCP Data Offset, inner IPv4 headers
+including options, the 40-byte inner IPv6 header and the eight-byte ESP
+prefix. Callers enforce the boundary for other opaque protocols. Refragmentation
 and atomic IPv6 fragments are excluded from reassembly.
 
 A streaming caller selects a bounded flow slot and deadline. An accepted

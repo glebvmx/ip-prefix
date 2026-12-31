@@ -201,9 +201,18 @@ slot table.
 
 ## Forwarding fragments
 
-Fragment handling has two changes since the 0.6.0 archive. IPv6
-reassembly permits varying Fragment Next Header values. DCCP-Listen
-is recognized with X set and Data Offset of at least five words.
+Since the 0.6.0 archive, IPv6 reassembly permits varying Fragment Next
+Header values. DCCP-Listen is recognized with X set and Data Offset
+of at least five words.
+
+For encapsulation, the first IPv6 fragment must hold the inner IPv4
+header including options, the inner IPv6 base header or the first eight
+bytes of ESP. At an IP MTU of 1,280, the outer IPv6 and Fragment headers
+consume 48 bytes. With 1,208 bytes of Destination Options only 24 bytes
+remain. Both sender and receiver reject that split for inner IPv6.
+With 1,192 bytes of options the entire 40-byte header fits.
+Validate inner packets and IPsec separately after reassembly.
+Enforce first-fragment bounds for other opaque protocols at the caller.
 
 The packet and batch call signatures are unchanged. A streaming caller
 can use `FlowKey::is_ipv4()` to select a family-specific budget. Account

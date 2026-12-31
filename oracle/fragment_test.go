@@ -404,10 +404,72 @@ func TestDriverIPv6UpperBoundaries(t *testing.T) {
 			check(t, 33, dccp(words, 4, 40), 24, false)
 		}
 	})
-	// ESP and experimental values are opaque. An invalid DCCP offset
-	// has no significance here, even with no bytes after the option.
-	for _, proto := range []byte{50, 253, 254} {
+	t.Run("inner-IPv4", func(t *testing.T) {
+		for words := 5; words <= 15; words++ {
+			opts := make([]byte, 4*words-20)
+			inner := encodePacket(v4src, v4dst, 64, 253, opts, make([]byte, 64))
+			boundary(t, 4, 4*words, inner)
+		}
+		for words := byte(0); words < 5; words++ {
+			inner := make([]byte, 64)
+			inner[0] = 0x40 | words
+			check(t, 4, inner, 32, false)
+		}
+	})
+	t.Run("inner-IPv6", func(t *testing.T) {
+		inner := encodePacket(v6src, v6dst, 64, 253, nil, make([]byte, 64))
+		boundary(t, 41, 40, inner)
+	})
+	t.Run("ESP", func(t *testing.T) {
+		esp := make([]byte, 64)
+		binary.BigEndian.PutUint32(esp, 0x01020304)
+		binary.BigEndian.PutUint32(esp[4:], 1)
+		boundary(t, 50, 8, esp)
+	})
+
+	// Unknown terminals still leave their required extent to the caller.
+	for _, proto := range []byte{253, 254} {
 		check(t, proto, dccp(0, 5, 40), 8, true)
+	}
+}
+
+func TestDriverIPv6TunnelMTU1280(t *testing.T) {
+	d := startDriver(t)
+	// The inner Destination Options header need not fit in fragment zero.
+	innerData := make([]byte, 72)
+	innerData[0] = 253
+	inner := encodePacket(v6src, v6dst, 64, 60, nil, innerData)
+	tc := fragmentCase{v6: true, proto: 60, mtu: 1280, id: 0x12345678}
+	for _, room := range []int{24, 32, 40, 48} {
+		t.Run(fmt.Sprintf("inner-bytes-%d", room), func(t *testing.T) {
+			// The outer IPv6 and Fragment headers consume 48 bytes.
+			// Use Pad1 bytes throughout the outer Destination Options.
+			opts := make([]byte, tc.mtu-48-room)
+			opts[0], opts[1] = 41, byte(len(opts)/8-1)
+			in, out, parts := tc.referencePayload(append(opts, inner...))
+			if len(parts) != 2 || len(parts[0]) != tc.mtu {
+				t.Fatal("expected one full fragment and a tail")
+			}
+			relayHeader(in, 64, 2)
+			for _, part := range parts {
+				relayHeader(part, 64, 2)
+			}
+			request := fragmentRequest(tc.mtu, tc.id, in)
+			if room < 40 {
+				d.check(t, opFragment, request, 1, nil)
+				out = nil
+			} else {
+				d.check(t, opFragment, request, 0, fragmentFrames(parts...))
+				relayHeader(out, 63, 3)
+			}
+			// Model a peer even when our sender correctly refused the split.
+			first := relayForward(t, d, parts[0])
+			last := relayForward(t, d, parts[1])
+			relayHeader(last, 63, 3)
+			d.check(t, opWalk, first, 0, walkPayload(first[6], first[40:]))
+			d.check(t, opReassemble, fragmentFrames(first, last), flag(out == nil), out)
+			d.check(t, opReassemble, fragmentFrames(last, first), flag(out == nil), out)
+		})
 	}
 }
 

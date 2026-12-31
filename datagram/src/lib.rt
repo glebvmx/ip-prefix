@@ -81,13 +81,21 @@ fn upper_size(upper: Upper<'_>) -> Result<usize, Error>
         specs.UpperOK upper.protocol (specs.take k upper.data.now) }
 {
     let n = match upper.protocol {
+        // Stop at the inner IP header. Its payload is outside the outer chain.
+        4 => {
+            if upper.data.len() < 20 { return Err(Error::Truncated); }
+            let n = (byte(upper.data, 0) as usize % 16) * 4;
+            if n < 20 { return Err(Error::Length); }
+            n
+        }
+        41 => 40, // IPv6 base header
         6 => {
             if upper.data.len() < 20 { return Err(Error::Truncated); }
             let n = (byte(upper.data, 12) >> 4) as usize * 4;
             if n < 20 { return Err(Error::Length); }
             n
         }
-        17 | 58 | 136 => 8, // UDP, ICMPv6, UDP-Lite
+        17 | 50 | 58 | 136 => 8, // UDP, ESP (SPI and sequence number), ICMPv6, UDP-Lite
         132 => 12, // SCTP common header
         33 => {
             // RFC 4340 §5 and RFC 5596 §2.2.1. Data Offset includes options and

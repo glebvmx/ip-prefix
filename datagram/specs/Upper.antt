@@ -5,6 +5,7 @@ from std.Logic use ◌⊎◌
 pub from native.List use take
 from native.List use length, get_or-take, length-take_of_le
 from Rattle.rattler_datagram.specs.Wire use Bytes, byte
+from Rattle.rattler_packet.specs use ihl
 
 -- Data Offset includes the DCCP type-specific fields and options.
 abbrev pub Dccp : ℕ → ℕ → ℕ → Type 0
@@ -22,10 +23,12 @@ HeaderFits proto bytes size =
     let dccp = byte bytes 4 * 4 in
     let tag = byte bytes 8 in
     (proto ≡ 6 → (20 ≤ tcp) × (tcp ≤ size))
-    × ((proto ≡ 17) ⊎ (proto ≡ 58) ⊎ (proto ≡ 136) → 8 ≤ size)
+    × ((proto ≡ 17) ⊎ (proto ≡ 50) ⊎ (proto ≡ 58) ⊎ (proto ≡ 136) → 8 ≤ size)
     × (proto ≡ 132 → 12 ≤ size)
     × (proto ≡ 33 → (12 ≤ size) × (dccp ≤ size)
                  × Dccp (bit_and (tag / 2) 15) (bit_and tag 1) dccp)
+    × (proto ≡ 4 → (20 ≤ ihl bytes) × (ihl bytes ≤ size))
+    × (proto ≡ 41 → 40 ≤ size)
 
 abbrev pub UpperOK : ℕ → Bytes → Type 0
 UpperOK proto bytes = HeaderFits proto bytes (length bytes)
@@ -41,4 +44,7 @@ upper_prefix proto xs n k valid enough fits =
      (λ sctp. omega only (size, enough, valid.2 sctp)),
      (λ dccp. grind only (size, enough, valid.3 dccp,
         get_or-take k xs 4 0 (omega only (enough, valid.3 dccp)),
-        get_or-take k xs 8 0 (omega only (enough, valid.3 dccp)))))
+        get_or-take k xs 8 0 (omega only (enough, valid.3 dccp)))),
+     (λ v4. grind only (size, enough, valid.4 v4,
+        get_or-take k xs 0 0 (omega only (enough, valid.4 v4)))),
+     (λ v6. omega only (size, enough, valid.5 v6)))

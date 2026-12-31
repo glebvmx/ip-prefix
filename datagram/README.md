@@ -69,8 +69,11 @@ derives the following facts from `fragment.split` and the source profile.
   option syntax, fragmentation flags and offset. For IPv6 it includes
   the non-atomic Fragment and the first upper-layer header. The sender's
   `firstUpper` proof uses [prefix preservation](specs/Upper.antt) for
-  TCP, UDP, ICMPv6, UDP-Lite, SCTP and DCCP. Other terminal protocols
-  have a zero minimum in this library.
+  TCP, UDP, ICMPv6, UDP-Lite, SCTP, DCCP, encapsulated IP and ESP.
+  Inner IPv4 requires the full IHL (20–60 bytes), inner IPv6 its 40-byte
+  base header and ESP eight bytes for the SPI and sequence number.
+  The caller checks the required extent of other opaque protocols.
+  These rules apply at offset zero and do not recurse into a tunnel.
 - [Fits](specs/Delivery.antt) bounds the final length after restoring
   the offset-zero header. Eight-byte alignment bounds the number of
   frames by 8,192.
