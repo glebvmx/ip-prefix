@@ -229,7 +229,12 @@ for options and extension headers before allocating the slot.
 2. At the hop, call `forward` once on each fragment. On any error the
    bytes remain unchanged. A structurally valid packet with TTL or Hop
    Limit zero or one expires. Keep expired fragments out of the receiver
-   batch. Handle drops and any ICMP response in the caller.
+   batch. The caller must validate the original packet before any ICMP
+   response. IPv4 expiry precedes checksum verification. Even on
+   `Expired`, check `rattler_forward::checksum(packet.header()) == 0`
+   on the original parsed header, including options. Silently drop a
+   bad checksum. Apply ICMP error suppression before sending Time
+   Exceeded, including for noninitial fragments and ICMP errors.
 3. If the queue signals congestion, apply the external marking rules
    below after a successful hop. Otherwise pass the forwarded bytes on
    unchanged.

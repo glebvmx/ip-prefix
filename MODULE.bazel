@@ -1,2 +1,2 @@
-module(name = "rattler_ip", version = "0.6.3")
+module(name = "rattler_ip", version = "0.6.4")
 bazel_dep(name = "rattle")

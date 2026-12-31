@@ -10,9 +10,17 @@ headers. A successful parse preserves the original bytes, even for a
 received IPv4 packet with a bad checksum. Verify the IPv4 header with
 `rattler_forward::checksum(packet.header()) == 0` or use `forward`,
 which checks the header before modifying it. `forward` checks framing,
-then the hop counter and finally the IPv4 header checksum. A TTL of one
-therefore produces `Expired` even if the IPv4 checksum is bad. Forwarding
-does not walk extension chains or perform routing or policy checks.
+then the hop counter and finally the IPv4 header checksum. TTL zero or
+one therefore produces `Expired` even if the IPv4 checksum is bad.
+With TTL at least two, a bad checksum produces `Checksum`. Both errors
+preserve every input byte. Forwarding does not walk extension chains or
+perform routing or policy checks.
+
+Before sending any ICMP response, validate the original packet. For
+IPv4, check the full header including options. Silently discard a bad
+checksum even on `Expired`. Apply the
+[ICMP error suppression rules](https://www.rfc-editor.org/rfc/rfc1812.html#section-4.3.2.7)
+before sending Time Exceeded.
 
 `build(src, dst, hops, proto, options, payload)` constructs a fresh packet.
 Use matching address families, including IPv6 for mapped addresses.

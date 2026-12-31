@@ -17,7 +17,8 @@ const (
 	opWalk
 	opBuild
 
-	opBuildIPv4 byte = 20
+	opBuildIPv4      byte = 20
+	opForwardOutcome byte = 21
 )
 
 var (
@@ -227,6 +228,45 @@ func TestDriverForwardDualZero(t *testing.T) {
 			t.Fatalf("invalid dual-zero fixture for checksum %#04x", zero)
 		}
 		d.inspectPacket(t, raw)
+	}
+}
+
+func TestDriverIPv4ForwardOutcome(t *testing.T) {
+	d := startDriver(t)
+	const (
+		forwarded byte = iota
+		expired
+		badChecksum
+	)
+	for _, tc := range []struct {
+		name    string
+		ttl     byte
+		corrupt bool
+		want    byte
+	}{
+		{"ttl0-valid", 0, false, expired},
+		{"ttl0-invalid", 0, true, expired},
+		{"ttl1-valid", 1, false, expired},
+		{"ttl1-invalid", 1, true, expired},
+		{"ttl2-valid", 2, false, forwarded},
+		{"ttl2-invalid", 2, true, badChecksum},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := []byte{1, 1, 0, 0}
+			raw := encodePacket(v4src, v4dst, tc.ttl, 253, opts, []byte{7, 8, 9})
+			if tc.corrupt {
+				raw[10] ^= 1
+			}
+			if (wireChecksum(raw[:20+len(opts)]) != 0) != tc.corrupt {
+				t.Fatal("unexpected input checksum")
+			}
+			want := bytes.Clone(raw)
+			if tc.want == forwarded {
+				want[8]--
+				refreshIPv4Checksum(want)
+			}
+			d.check(t, opForwardOutcome, raw, 0, append(want, tc.want))
+		})
 	}
 }
 
