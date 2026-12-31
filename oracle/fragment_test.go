@@ -433,6 +433,21 @@ func TestDriverIPv6UpperBoundaries(t *testing.T) {
 	}
 }
 
+func TestDriverIPv6TunnelShortTail(t *testing.T) {
+	d := startDriver(t)
+	// Both Fragment headers name IPv6, but only offset zero carries
+	// the 40-byte inner header. The other fragment holds nine bytes.
+	inner := encodePacket(v6src, v6dst, 64, 253, nil, make([]byte, 9))
+	tc := fragmentCase{v6: true, proto: 41, mtu: 88, id: 7}
+	in, out, parts := tc.referencePayload(inner)
+	if len(parts) != 2 || len(parts[1]) != 48+9 || parts[1][40] != 41 {
+		t.Fatal("expected a short noninitial IPv6 fragment")
+	}
+	d.check(t, opFragment, fragmentRequest(tc.mtu, tc.id, in), 0, fragmentFrames(parts...))
+	d.check(t, opReassemble, fragmentFrames(parts...), 0, out)
+	d.check(t, opReassemble, fragmentFrames(parts[1], parts[0]), 0, out)
+}
+
 func TestDriverIPv6TunnelMTU1280(t *testing.T) {
 	d := startDriver(t)
 	// The inner Destination Options header need not fit in fragment zero.

@@ -23,12 +23,12 @@ profile, in microseconds per datagram.
 
 | Payload bytes | Extensions | Fragments | Min | Median | Max |
 |---:|---:|---:|---:|---:|---:|
-| 3,000 | 0 | 3 | 84.27 | 84.38 | 84.41 |
-| 3,000 | 4 | 3 | 90.00 | 90.18 | 90.65 |
-| 3,000 | 7 | 3 | 92.33 | 92.43 | 93.28 |
-| 60,000 | 0 | 49 | 1,463.11 | 1,463.88 | 1,470.09 |
-| 60,000 | 4 | 50 | 1,517.02 | 1,517.23 | 1,519.82 |
-| 60,000 | 7 | 50 | 1,518.92 | 1,520.05 | 1,524.64 |
+| 3,000 | 0 | 3 | 85.17 | 86.08 | 89.36 |
+| 3,000 | 4 | 3 | 90.69 | 91.17 | 95.46 |
+| 3,000 | 7 | 3 | 93.02 | 93.18 | 95.30 |
+| 60,000 | 0 | 49 | 1,478.53 | 1,510.93 | 1,803.52 |
+| 60,000 | 4 | 50 | 1,532.17 | 1,552.99 | 1,691.25 |
+| 60,000 | 7 | 50 | 1,546.75 | 1,562.10 | 1,632.35 |
 
 The four- and seven-header ranges overlap for 60,000 bytes. The
 zero-header profile uses one fewer fragment at that size. The results
@@ -37,7 +37,7 @@ describe this shared host and do not establish latency bounds.
 ## Reproduce
 
 Use the [pinned toolchain](../../ci/README.md) and a free CPU.
-The [recorded environment](environment.txt) used CPU 8 on a Ryzen 9 5900X.
+The [recorded environment](environment.txt) used CPU 10 on a Ryzen 9 5900X.
 Write fresh samples to a separate file.
 
 ```bash
@@ -45,5 +45,5 @@ set -euo pipefail
 ci/bazel //bench_rt/relay:relay
 cmp bazel-bin/bench_rt/relay/relay{,.verdict}
 sha256sum bazel-bin/bench_rt/relay/relay
-nice -n 12 taskset -c 8 bazel-bin/bench_rt/relay/relay > relay-local.csv
+nice -n 12 taskset -c 10 bazel-bin/bench_rt/relay/relay > relay-local.csv
 ```
