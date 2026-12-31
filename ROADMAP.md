@@ -22,10 +22,62 @@
 | IPv6 source through reassembly | 0.6.0 | [Every supported extension chain in any arrival order](datagram/specs/IPv6.antt), [exact byte example](datagram/proofs/SourceWitness.antt) |
 | IPv6 hop with extensions | 0.6.0 | [Eligibility, expiry and CE](datagram/specs/ChainFlight.antt), [relay proof](datagram/specs/ChainRelay.antt), [native measurements](benchmarks/relay/README.md) |
 
+## RFC audit follow-up
+
+This review covers [rattler-ip 0.6.0](https://github.com/glebvmx/rattler-ip/tree/611a1ca292c5351f62732418ceba5be52feb767c)
+and the [network-specs snapshot](https://github.com/glebvmx/network-specs/tree/f6e99fe8e9e08a558b3f3fe3c9501f1ebd4ba1d2).
+The [coverage matrix](docs/RFC.md) describes the shipped behavior.
+The following acceptance criteria track the gaps found in that version.
+
+### Packet handling
+
+- [ ] **F1 · P1 · IPv6 reassembly.** Match source, destination and ID.
+  Restore Next Header from offset zero. Accept different values on later
+  fragments in both arrival orders, including after a routing header.
+  Discard an incomplete slot on overlap even when Next Header differs.
+  Keep IPv4 Protocol in the IPv4 key. See
+  [RFC 8200 §4.5](https://www.rfc-editor.org/rfc/rfc8200.html#section-4.5).
+- [ ] **F2 · P1 · DCCP-Listen.** Recognize type 10 with X set and Data
+  Offset of at least five words. Check both endpoints at, below and above
+  the first-fragment cutoff. Reject short headers and X clear. See
+  [RFC 5596 §2.2.1](https://www.rfc-editor.org/rfc/rfc5596.html#section-2.2.1).
+- [ ] **F3 · P1 for direct transmission · IPv4 ID.** Keep the existing
+  builder for templates. Allow explicit ID and DF for packets that fit
+  the MTU. Check the checksum for both flag values and two successive IDs.
+  Document the sender's responsibility for ID uniqueness and nonzero TTL.
+  See [RFC 6864 §4.3](https://www.rfc-editor.org/rfc/rfc6864.html#section-4.3).
+
+### Receiver and sender boundaries
+
+- [ ] **F4 · P2 · First fragment.** Account for the inner IPv4 IHL,
+  40-byte IPv6 header and fixed ESP header prefix. Exercise the 1280-byte
+  MTU case where Destination Options leave just 24 bytes for inner IPv6.
+  Check sender and receiver, including reversed arrivals. Keep the caller
+  contract explicit for other opaque protocols.
+- [ ] **F5 · P2 · Forwarding errors.** Document validation before any
+  ICMP response. Check TTL 0, 1 and 2 with good and bad IPv4 checksums,
+  observing the error variant and unchanged bytes on failure.
+- [ ] **F6 · P2 · IPv4 duplicates.** Document the strict overlap policy
+  separately for each family. Test identical duplicates and partial
+  overlaps independently, including cleanup of the streaming slot.
+  Keep ambiguous overlaps rejected.
+- [ ] **F7 · P2 · Proof and test gaps.** Check exact mapped and unmapped
+  addresses against Go. Specify the bytes of mask and last, CIDR text
+  boundaries and the conditions for successful source fragmentation
+  from packet, ID and MTU. Test both sides of each cutoff.
+- [x] **F8 · P3 · References.** Link the first-fragment rule and its
+  terminology, the corrected offset definition, DCCP-Listen and IPv4 ID
+  requirements in the [matrix](docs/RFC.md#packet-coverage).
+
+For behavior changes, update the Rattler contracts, AnTT model and
+independent Go expectations together. Run the [stand checks](ci/README.md)
+on the reviewed revision. Exercise source fragmentation, one forwarding
+hop and reassembly with reordered frames and CE marks. Keep rejection
+cases for foreign addresses, IDs, holes, overlaps and truncated headers.
+Record the commit and check results before marking a behavior item done.
+
 ## Further work
 
-- Characterize successful source fragmentation from the original packet,
-  ID and MTU, including exact first-header cutoffs.
 - Evaluate guarded descent in native Rattler. Require equivalence to
   reference LPM and measured construction, lookup and memory costs
   before changing the production index.
