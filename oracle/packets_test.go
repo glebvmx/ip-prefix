@@ -181,6 +181,26 @@ func TestDriverBuildIPv4(t *testing.T) {
 	}
 }
 
+func TestDriverRejectBuildIPv4Fields(t *testing.T) {
+	d := startDriver(t)
+	request := func(src, dst netip.Addr, fields ...byte) []byte {
+		req := append(addrBytes(src), addrBytes(dst)...)
+		req = append(req, 64, 253, 0)
+		return append(req, fields...)
+	}
+	for _, bad := range [][]byte{
+		request(v6src, v4dst, 0, 7, 1),
+		request(v4src, v6dst, 0, 7, 1),
+		request(v6src, v6dst, 0, 7, 1),
+		request(v4src, v4dst),
+		request(v4src, v4dst, 0),
+		request(v4src, v4dst, 0, 7),
+		request(v4src, v4dst, 0, 7, 2),
+	} {
+		d.check(t, opBuildIPv4, bad, 1, nil)
+	}
+}
+
 func headerLength(raw []byte) int {
 	if len(raw) >= 20 && raw[0]>>4 == 4 && int(binary.BigEndian.Uint16(raw[2:])) == len(raw) {
 		n := int(raw[0]&0xf) * 4

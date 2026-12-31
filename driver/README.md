@@ -34,7 +34,7 @@ without a terminator. Boolean results use one byte, `00` or `01`.
 For example, operation 10 with `192.0.2.1` sends
 `0a 00 00 00 04 c0 00 02 01` and receives `00 00 00 00 05 04 c0 00 02 01`.
 
-## Packet and radix operations in 0.2
+## Packet and radix operations
 
 Integers below are unsigned and big-endian. Rejections have status 1.
 
@@ -49,3 +49,4 @@ Integers below are unsigned and big-endian. Rejections have status 1.
 | 17 | Source and destination, hops, protocol, option size (one byte each), options and payload | Constructed datagram |
 | 18 | MTU (16 bits), ID (32 bits) and oversized datagram | Fragments, each prefixed by a 32-bit size |
 | 19 | Sized fragments from op 18, any order | Reassembled datagram |
+| 20 | Two IPv4 addresses followed by TTL, protocol and option size (one byte each), options, ID (16 bits), DF (one byte, `00` or `01`) and payload | IPv4 datagram with explicit ID, DF and header checksum |
