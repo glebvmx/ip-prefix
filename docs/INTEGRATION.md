@@ -269,6 +269,10 @@ UDP-Lite header, SCTP common header and DCCP header including its options.
 A partial or impossible header that used to pass as opaque can now fail.
 Validate transport semantics and checksums after reconstruction.
 
+## Release history
+
+Version 0.6.0 left HOP NOS Core unchanged.
+
 ## Planned integration with Rattler NOS
 
 The examples above exercise library calls. Integration with Rattler NOS
