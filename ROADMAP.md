@@ -26,7 +26,7 @@
 
 This review covers [rattler-ip 0.6.0](https://github.com/glebvmx/rattler-ip/tree/611a1ca292c5351f62732418ceba5be52feb767c)
 and the [network-specs snapshot](https://github.com/glebvmx/network-specs/tree/f6e99fe8e9e08a558b3f3fe3c9501f1ebd4ba1d2).
-The [coverage matrix](docs/RFC.md) describes the shipped behavior.
+The [coverage matrix](docs/RFC.md) describes the current source tree.
 The following acceptance criteria track the gaps found in that version.
 
 ### Packet handling

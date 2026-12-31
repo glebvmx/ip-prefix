@@ -90,7 +90,7 @@ fn upper_size(upper: Upper<'_>) -> Result<usize, Error>
         17 | 58 | 136 => 8, // UDP, ICMPv6, UDP-Lite
         132 => 12, // SCTP common header
         33 => {
-            // RFC 4340 §§5.1–5.6. Data Offset includes options and
+            // RFC 4340 §5 and RFC 5596 §2.2.1. Data Offset includes options and
             // type-specific fields. Only Data, Ack and DataAck allow X=0.
             if upper.data.len() < 12 { return Err(Error::Truncated); }
             let n = byte(upper.data, 4) as usize * 4;
@@ -99,7 +99,7 @@ fn upper_size(upper: Upper<'_>) -> Result<usize, Error>
             let min = match (kind, extended) {
                 (2, false) => 12,
                 (2, true) | (3 | 4, false) => 16,
-                (0, true) => 20,
+                (0 | 10, true) => 20, // Request or Listen
                 (1 | 7, true) => 28,
                 (3 | 4 | 5 | 6 | 8 | 9, true) => 24,
                 _ => return Err(Error::Length),

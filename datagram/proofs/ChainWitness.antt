@@ -25,8 +25,9 @@ routing = [ 44, 0, 253, 0, 0, 0, 0, 0 ]
 abbrev initial : Bytes
 initial = [ 60, 0, 0, 1, 18, 52, 86, 120 ]
 
+-- Deliberately differ from the first fragment's 60 (RFC 8200 §4.5).
 abbrev final : Bytes
-final = [ 60, 0, 0, 16, 18, 52, 86, 120 ]
+final = [ 253, 0, 0, 16, 18, 52, 86, 120 ]
 
 abbrev destination : Bytes
 destination = [ 17, 0, 1, 4, 0, 0, 0, 0 ]
@@ -70,7 +71,7 @@ first_valid = record {
 last_valid : (ce : Bool) → Extended (last ce) (read (last ce))
 last_valid ce = record {
     frame = (omega, omega, refl, refl, (refl, refl));
-    last = 60; suffix = [ 9 ]; noninitial = true; used = 3;
+    last = 253; suffix = [ 9 ]; noninitial = true; used = 3;
     path = follow6 {next = 43} {hdr = hop} {rest = routing ++ final ++ [ 9 ]}
         grind_qf grind_qf grind_qf
         (follow6 {next = 44} {hdr = routing} {rest = final ++ [ 9 ]}
@@ -81,7 +82,7 @@ last_valid ce = record {
         grind_qf grind_qf
         (later6 {next = 44} {hdr = routing} {tail = final ++ [ 9 ]}
           grind_qf grind_qf
-          (here6 {next = 60} {hdr = final} {tail = [ 9 ]} grind_qf grind_qf))
+          (here6 {next = 253} {hdr = final} {tail = [ 9 ]} grind_qf grind_qf))
 }
 
 abbrev pub trip : Bool → Journey

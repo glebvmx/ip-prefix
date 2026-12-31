@@ -12,7 +12,7 @@ Dccp kind x size =
     ((x ≡ 0) × (((kind ≡ 2) × (12 ≤ size))
             ⊎ (((kind ≡ 3) ⊎ (kind ≡ 4)) × (16 ≤ size))))
     ⊎ ((x ≡ 0 → ⊥) × (((kind ≡ 2) × (16 ≤ size))
-       ⊎ ((kind ≡ 0) × (20 ≤ size))
+       ⊎ (((kind ≡ 0) ⊎ (kind ≡ 10)) × (20 ≤ size))
        ⊎ (((kind ≡ 1) ⊎ (kind ≡ 7)) × (28 ≤ size))
        ⊎ (((kind ≡ 3) ⊎ (kind ≡ 4) ⊎ (kind ≡ 5) ⊎ (kind ≡ 6) ⊎ (kind ≡ 8) ⊎ (kind ≡ 9)) × (24 ≤ size))))
 

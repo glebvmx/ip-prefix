@@ -17,8 +17,8 @@ from Rattle.rattler_datagram.specs.Read use desc
 from Rattle.rattler_datagram.specs.Send use template
 from Rattle.rattler_datagram.specs.Offsets use Shape, size_put, keep, read_word, keep_word, final4
 
--- The original addresses and protocol are read from the sender's base
--- header. The caller supplies the ID, including all 32 bits for IPv6.
+-- Only IPv4 includes the protocol in its key. IPv6 restores Next Header
+-- from the offset-zero frame independently of the key.
 abbrev pub source_key : Bool → Bytes → ℕ → Key
 source_key true h id = record {
     src = inl (of_octets (drop 12 (take 16 h))); dst = inl (of_octets (drop 16 (take 20 h)));
@@ -26,7 +26,7 @@ source_key true h id = record {
 }
 source_key false h id = record {
     src = inr (of_octets (drop 8 (take 24 h))); dst = inr (of_octets (drop 24 (take 40 h)));
-    id = id; protocol = byte h 6
+    id = id; protocol = 0
 }
 
 -- Equal bytes at every address position imply equal decoder inputs.
@@ -146,9 +146,6 @@ flow6 h payload link id off more size at small =
         λ j fits away. kept j (omega only fits) away
             ∙ get_or-append head [ byte h link ] 0 j (omega only (fits, a))
             ∙ get_or-set-ne h link j 44 0 (omega only (at, away)) in
-    let next : byte frame 40 ≡ byte h 6 =
-        kept 40 omega omega ∙ get_or-append_right head [ byte h link ] 0 40 (omega only a)
-            ∙ ap (byte [ byte h link ]) {y = 0} (omega only a) ∙ ap (byte h) at in
     let octet : (i : ℕ) → i < 4 → byte frame (44 + i) ≡ byte number i =
         λ i fit. saved (44 + i) (omega only fit) omega
             ∙ get_or-append_right part number 0 (44 + i) (omega only d)
@@ -159,7 +156,7 @@ flow6 h payload link id off more size at small =
                    (λ i start end. original i (omega only end) (omega only start)) in
     let dst = address frame h 24 40 (omega only room) (omega only size)
                    (λ i start end. original i end (omega only start)) in
-    (grind only (src, dst, read, next), original 1 omega omega)
+    (grind only (src, dst, read), original 1 omega omega)
 
 pub flow : (v4 : Bool) (h copied payload : Bytes) (link id off : ℕ) (more : Bool)
     → Shape v4 h copied link → id < 4294967296 → (v4 ≡ true → id < 65536)

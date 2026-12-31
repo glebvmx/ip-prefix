@@ -197,7 +197,7 @@ func TestDriverRejectBadFragments(t *testing.T) {
 		{proto: 17, mtu: 68, id: 7, size: 99},
 		{v6: true, proto: 17, mtu: 96, id: 7, size: 99},
 	} {
-		in, _, parts := tc.reference()
+		in, out, parts := tc.reference()
 		if len(parts) != 3 {
 			t.Fatal("rejection fixture needs exactly three fragments")
 		}
@@ -229,6 +229,12 @@ func TestDriverRejectBadFragments(t *testing.T) {
 				binary.BigEndian.PutUint16(foreign[offset:], n)
 			} else {
 				foreign[field] ^= 1
+			}
+			if tc.v6 && field == proto {
+				// RFC 8200 §4.5 uses the Next Header from offset zero only.
+				d.check(t, opReassemble, fragmentFrames(a, foreign, c), 0, out)
+				d.check(t, opReassemble, fragmentFrames(foreign, c, a), 0, out)
+				continue
 			}
 			if !tc.v6 {
 				refreshIPv4Checksum(foreign)
@@ -357,12 +363,12 @@ func TestDriverIPv6UpperBoundaries(t *testing.T) {
 	t.Run("UDP-Lite", func(t *testing.T) { boundary(t, 136, 8, make([]byte, 40)) })
 	t.Run("SCTP", func(t *testing.T) { boundary(t, 132, 12, make([]byte, 40)) })
 
-	// RFC 4340 sections 5–5.7. Data Offset counts 32-bit words.
+	// RFC 4340 §5 and RFC 5596 §2.2.1. Data Offset counts 32-bit words.
 	// The generic header may be followed by an acknowledgement number,
 	// a service code or reset details. Zero means an invalid Type/X pair.
 	minWords := [2][16]byte{
 		{0, 0, 3, 4, 4},
-		{5, 7, 4, 6, 6, 6, 6, 7, 6, 6},
+		{5, 7, 4, 6, 6, 6, 6, 7, 6, 6, 5}, // Type 10 is DCCP-Listen.
 	}
 	dccp := func(words, typeX byte, size int) []byte {
 		b := make([]byte, size)
@@ -386,6 +392,7 @@ func TestDriverIPv6UpperBoundaries(t *testing.T) {
 		}
 	}
 	t.Run("DCCP-options", func(t *testing.T) {
+		boundary(t, 33, 28, dccp(7, 0x15, 56)) // Listen with options
 		boundary(t, 33, 20, dccp(5, 4, 56))
 		boundary(t, 33, 28, dccp(7, 5, 56))
 		boundary(t, 33, 1020, dccp(255, 5, 1056))

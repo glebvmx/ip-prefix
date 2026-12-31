@@ -102,18 +102,24 @@ func relayPath(t *testing.T, d driver, tc fragmentCase, payload []byte, hops, co
 
 // The sender reply already matched the Go wire image. Change one field
 // of a noninitial fragment without changing its length or walkability.
-func relayRejectForeign(t *testing.T, d driver, tc fragmentCase, frames [4][]byte) {
+func relayCheckIdentity(t *testing.T, d driver, tc fragmentCase, frames [4][]byte, whole []byte) {
 	t.Helper()
 	at := 40 + tc.repeated.length()
 	second := frames[1]
-	for _, pos := range []int{8, 24, at, at + 4, at + 2} {
+	// Next Header can differ even after a variable-length routing prefix.
+	changed := bytes.Clone(second)
+	changed[at] ^= 1
+	d.check(t, opWalk, changed, 0, walkPayload(changed[6], changed[40:]))
+	d.check(t, opReassemble, fragmentFrames(frames[0], changed, frames[2], frames[3]), 0, whole)
+	d.check(t, opReassemble, fragmentFrames(changed, frames[2], frames[3], frames[0]), 0, whole)
+	for _, pos := range []int{8, 24, at + 4, at + 2} {
 		bad := bytes.Clone(second)
 		if pos == at+2 {
 			// Move the second span into the first by one offset unit.
 			word := binary.BigEndian.Uint16(bad[pos:])
 			binary.BigEndian.PutUint16(bad[pos:], word-8)
 		} else {
-			bad[pos] ^= 1 // source, destination, Fragment Next Header or ID
+			bad[pos] ^= 1 // source, destination or ID
 		}
 		d.check(t, opWalk, bad, 0, walkPayload(bad[6], bad[40:]))
 		frames[1] = bad
@@ -164,7 +170,7 @@ func TestDriverFragmentRelay(t *testing.T) {
 							return // whole and every fragment expired
 						}
 						if tc.v6 && hops == 64 && code == 0 {
-							relayRejectForeign(t, d, tc, pieces)
+							relayCheckIdentity(t, d, tc, pieces, whole)
 						}
 						relayBatch(t, d, pieces, 0, 0, whole)
 						switch code {

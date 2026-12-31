@@ -91,7 +91,7 @@ Layout6 xs f =
     × (f.base ≡ take i xs) × (f.bytes ≡ drop (i + 8) xs)
     × (f.key.id ≡ identifier xs (i + 4)) × (f.offset ≡ bit_and flags 65528)
     × (f.more ≡ not (eqb (bit_and flags 1) 0))
-    × (f.key.protocol ≡ f.next) × (f.next ≡ byte xs i)
+    × (f.key.protocol ≡ 0) × (f.next ≡ byte xs i)
 
 abbrev pub Layout : Bytes → Fragment → Type 0
 Layout xs f = ((is_v4 f.key.src ≡ true) × Layout4 xs f)
