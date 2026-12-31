@@ -61,7 +61,14 @@ All 31 artifact digests matched. The three fuzzers completed 1,629,242 execution
 
 ### Receiver and sender boundaries
 
-- [ ] **F4 · P2 · First fragment.** Account for the inner IPv4 IHL,
+F4 passed [public CI](https://github.com/glebvmx/rattler-ip/actions/runs/53021316817)
+and [stand verification at 3694b37](https://github.com/glebvmx/rattler-ip/commit/3694b370f6d3b1acebd42e78bfa59163c3ef962c).
+At MTU 1,280 the [tunnel tests](oracle/fragment_test.go) rejected 24 and
+32 bytes of space for the inner IPv6 header and accepted 40 and 48.
+Both arrival orders passed. All 31 artifact digests matched and all ten
+negative controls were rejected. Three fuzzers completed 1,321,857 executions.
+
+- [x] **F4 · P2 · First fragment.** Account for the inner IPv4 IHL,
   40-byte IPv6 header and fixed ESP header prefix. Exercise the 1280-byte
   MTU case where Destination Options leave just 24 bytes for inner IPv6.
   Check sender and receiver, including reversed arrivals. Keep the caller
