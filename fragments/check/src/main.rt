@@ -80,13 +80,26 @@ fn isolation() -> Option<bool> {
         && !slot.expire(20))
 }
 
+fn discarded(slot: &mut Reassembly, key: FlowKey) -> bool {
+    !slot.ready() && slot.payload().is_none()
+        && matches!(slot.insert(key, 16, false, b"xyz", 2), Status::Closed)
+        && !slot.expire(10)
+}
+
+fn duplicate(key: FlowKey) -> Option<bool> {
+    let mut slot = Reassembly::new(key, 32, 10)?;
+    let data = b"abcdefghijklmnop";
+    Some(matches!(slot.insert(key, 0, true, data, 0), Status::Pending)
+        && matches!(slot.insert(key, 0, true, data, 1), Status::Overlap)
+        && discarded(&mut slot, key))
+}
+
 fn overlap(key: FlowKey, different_next: FlowKey) -> Option<bool> {
     for offset in [0usize, 8] {
         let mut slot = Reassembly::new(key, 32, 10)?;
         if !matches!(slot.insert(key, 0, true, b"abcdefghijklmnop", 0), Status::Pending)
             || !matches!(slot.insert(different_next, offset, true, b"qrstuvwxyz012345", 1), Status::Overlap)
-            || !matches!(slot.insert(key, 16, false, b"xyz", 2), Status::Closed)
-            || slot.payload().is_some()
+            || !discarded(&mut slot, key)
         {
             return Some(false);
         }
@@ -94,7 +107,7 @@ fn overlap(key: FlowKey, different_next: FlowKey) -> Option<bool> {
     let mut slot = Reassembly::new(key, 32, 10)?;
     Some(matches!(slot.insert(key, 16, false, b"xyz", 0), Status::Pending)
         && matches!(slot.insert(key, 8, true, b"abcdefghijklmnop", 1), Status::Overlap)
-        && slot.payload().is_none())
+        && discarded(&mut slot, key))
 }
 
 fn invalid(key: FlowKey, offset: usize, more: bool, bytes: &[u8]) -> Option<bool> {
@@ -175,5 +188,10 @@ fn main() -> u8 {
     if malformed(key) != Some(true) { return 6; }
     if expiry(key) != Some(true) { return 7; }
     if permutations() != Some(true) { return 8; }
+    let Some(a) = parse_addr("192.0.2.4") else { return 9; };
+    let Some(b) = parse_addr("192.0.2.5") else { return 9; };
+    let Some(v4) = FlowKey::new(a, b, 42, 17) else { return 9; };
+    if duplicate(v4) != Some(true) || duplicate(key) != Some(true) { return 10; }
+    if overlap(v4, v4) != Some(true) { return 11; }
     0
 }

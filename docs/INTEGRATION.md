@@ -247,6 +247,12 @@ for options and extension headers before allocating the slot.
    differing Next Header values were incorrectly treated as separate keys.
    Dispatch to a transport only after reconstruction and validation.
 
+The [overlap policy](../fragments/README.md#overlap-policy) rejects even
+identical duplicates. For IPv4 this is a strict receiver policy. For
+IPv6 the receiver forgoes the optional exception for exact duplicates.
+On `Overlap`, discard any associated header and ECN state alongside the
+closed slot. Never combine bytes from competing fragments.
+
 ### External congestion marking
 
 `forward` preserves ECN. [`notify`](../datagram/specs/Hop.antt) models a

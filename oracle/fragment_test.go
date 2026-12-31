@@ -188,6 +188,52 @@ func TestDriverIPFragments(t *testing.T) {
 	}
 }
 
+func TestDriverFragmentOverlap(t *testing.T) {
+	d := startDriver(t)
+	for _, tc := range []fragmentCase{
+		{proto: 253, mtu: 68, id: 7, size: 73},
+		{v6: true, proto: 253, mtu: 96, id: 7, size: 73},
+	} {
+		family := "IPv4"
+		if tc.v6 {
+			family = "IPv6"
+		}
+		t.Run(family, func(t *testing.T) {
+			// Both partitions cover the same payload, split at 48 or 56.
+			header := tc.mtu - 48
+			_, want, short := tc.reference()
+			tc.mtu += 8
+			_, _, long := tc.reference()
+			for _, parts := range [][][]byte{short, long} {
+				if len(parts) != 2 {
+					t.Fatal("expected two fragments")
+				}
+				d.check(t, opReassemble, fragmentFrames(parts...), 0, want)
+			}
+			if !bytes.Equal(long[0][header+48:], short[1][header:header+8]) {
+				t.Fatal("expected eight identical overlapping bytes")
+			}
+			t.Run("identical-duplicate", func(t *testing.T) {
+				// Repeat a piece while the other one is still missing.
+				a, b := short[0], short[1]
+				d.check(t, opReassemble, fragmentFrames(a, a, b), 1, nil)
+				d.check(t, opReassemble, fragmentFrames(b, b, a), 1, nil)
+			})
+			// Mixing the partitions overlaps bytes [48,56) without a hole.
+			for _, conflict := range []bool{false, true} {
+				t.Run(fmt.Sprintf("partial-conflict-%t", conflict), func(t *testing.T) {
+					first, last := long[0], bytes.Clone(short[1])
+					if conflict {
+						last[header] ^= 1
+					}
+					d.check(t, opReassemble, fragmentFrames(first, last), 1, nil)
+					d.check(t, opReassemble, fragmentFrames(last, first), 1, nil)
+				})
+			}
+		})
+	}
+}
+
 func TestDriverRejectBadFragments(t *testing.T) {
 	d := startDriver(t)
 	d.check(t, opReassemble, nil, 1, nil)

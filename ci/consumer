@@ -19,11 +19,11 @@ sri=$(openssl dgst -sha256 -binary "$archive" | openssl base64 -A)
 cat >"$base/MODULE.bazel" <<MODULE
 module(name = "ip_consumer")
 bazel_dep(name = "rattle")
-bazel_dep(name = "rattler_ip", version = "0.6.4")
+bazel_dep(name = "rattler_ip", version = "0.6.5")
 archive_override(
     module_name = "rattler_ip",
     urls = ["file://$archive"],
-    strip_prefix = "rattler_ip-0.6.4",
+    strip_prefix = "rattler_ip-0.6.5",
     integrity = "sha256-$sri",
 )
 MODULE
