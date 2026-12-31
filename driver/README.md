@@ -50,3 +50,7 @@ Integers below are unsigned and big-endian. Rejections have status 1.
 | 18 | MTU (16 bits), ID (32 bits) and oversized datagram | Fragments, each prefixed by a 32-bit size |
 | 19 | Sized fragments from op 18, any order | Reassembled datagram |
 | 20 | Two IPv4 addresses followed by TTL, protocol and option size (one byte each), options, ID (16 bits), DF (one byte, `00` or `01`) and payload | IPv4 datagram with explicit ID, DF and header checksum |
+| 21 | Complete IP datagram | Buffer after `forward`, followed by one byte for success (`00`), `Expired` (`01`) or `Checksum` (`02`) |
+
+Operation 21 returns frame status 0 for all three outcomes so tests can
+inspect the bytes on failure. Other errors still reject the frame.

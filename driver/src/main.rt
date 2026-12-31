@@ -11,7 +11,7 @@ use rattler_ip::{
 use std::io::{self, Read, Write};
 use std::str;
 use rattler_forward::{checksum, replace_word};
-use rattler_packet::{parse, walk, forward, build, build_ipv4};
+use rattler_packet::{parse, walk, forward, build, build_ipv4, Error};
 use rattler_radix::Radix;
 use rattler_datagram::{fragment, reassemble};
 
@@ -150,6 +150,17 @@ fn dispatch(op: u8, input: &[u8]) -> Option<Vec<u8>> {
         15 => {
             out.extend_from_slice(input);
             forward(&mut out).ok()?;
+        }
+        21 => {
+            // Expose the actual post-call buffer even when forwarding fails.
+            out.extend_from_slice(input);
+            let outcome = match forward(&mut out) {
+                Ok(()) => 0,
+                Err(Error::Expired) => 1,
+                Err(Error::Checksum) => 2,
+                Err(_) => return None,
+            };
+            out.push(outcome);
         }
         16 => {
             let upper = walk(parse(input).ok()?, 8).ok()?;
