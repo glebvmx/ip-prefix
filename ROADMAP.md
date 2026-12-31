@@ -73,9 +73,17 @@ negative controls were rejected. Three fuzzers completed 1,321,857 executions.
   MTU case where Destination Options leave just 24 bytes for inner IPv6.
   Check sender and receiver, including reversed arrivals. Keep the caller
   contract explicit for other opaque protocols.
-- [ ] **F5 · P2 · Forwarding errors.** Document validation before any
+- [x] **F5 · P2 · Forwarding errors.** Document validation before any
   ICMP response. Check TTL 0, 1 and 2 with good and bad IPv4 checksums,
   observing the error variant and unchanged bytes on failure.
+
+F5 passed [public CI](https://github.com/glebvmx/rattler-ip/actions/runs/53024400599)
+and [stand verification at cd1c792](https://github.com/glebvmx/rattler-ip/commit/cd1c792170ac85daef87c34ca0d06791669c65af).
+The [forwarding tests](oracle/packets_test.go) confirmed expiry at TTL 0
+and 1 with either checksum. At TTL 2 only a valid header advanced the
+packet. All five errors preserved every byte. All 31 digests matched
+and three fuzzers completed 1,395,968 executions.
+
 - [ ] **F6 · P2 · IPv4 duplicates.** Document the strict overlap policy
   separately for each family. Test identical duplicates and partial
   overlaps independently, including cleanup of the streaming slot.
