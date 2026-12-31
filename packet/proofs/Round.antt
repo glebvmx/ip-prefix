@@ -6,10 +6,18 @@ from Rattle.rattler_ip.specs.Network use Addr, number, width
 from Rattle.rattler_forward.specs use checked, raw
 from Rattle.std.specs.System.Net use of_octets
 from Rattle.rattler_packet.specs use Octets, Frame4, Frame6, Serialized, header4, wire4, View, Admissible
-from std.Bool use true
+from Rattle.rattler_packet.specs use Serialized4, header4_fields, wire4_fields
+from std.Bool use Bool, true, false
 from std.List use ◌++◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ◌≡◌
+
+-- Neither the selected ID nor DF changes framing or option placement.
+pub readable4 : (s d ttl proto id : ℕ) (df : Bool) (opts body bs : Octets) →
+    Serialized4 s d ttl proto id df opts body bs → Frame4 bs (20 + length opts)
+readable4 s d ttl proto id df opts body bs h =
+    let hdr = header4_fields s d ttl proto id df opts (length body) in
+    grind_qf (take_left (hdr (checked (raw true (hdr 0)))) body)
 
 -- Every successful build meets a framing condition that excludes all
 -- parser errors, including the option-validation path.
@@ -17,9 +25,7 @@ pub readable : (s d : Addr) (ttl proto : ℕ) (opts body bs : Octets) →
     Serialized s d ttl proto opts body bs →
     Frame4 bs (20 + length opts) ⊎ Frame6 bs 96
 readable (inl s) (inl d) ttl proto opts body bs h =
-    let blank = header4 s d ttl proto opts (length body) 0 in
-    let hdr = header4 s d ttl proto opts (length body) (checked (raw true blank)) in
-    inl (grind_qf (take_left hdr body))
+    inl (readable4 s d ttl proto 0 false opts body bs h)
 readable (inr s) (inr d) ttl proto opts body bs h = inr grind_qf
 readable (inl _) (inr _) _ _ _ _ _ h = absurd h
 readable (inr _) (inl _) _ _ _ _ _ h = absurd h
@@ -55,17 +61,26 @@ round_trip (inr _) (inl _) _ _ _ _ _ _ _ _ _ _ _ _ _ _ built _ _ = absurd built
 
 -- The checksum field adds one aligned word to the sum of the blanked
 -- header. This includes options and excludes payload bytes.
+pub checksum_fields : (s d ttl proto id : ℕ) (df : Bool) (opts : Octets) (bytes : ℕ) →
+    let hdr = header4_fields s d ttl proto id df opts bytes in
+    checked (raw true (hdr (checked (raw true (hdr 0))))) ≡ 0
+checksum_fields s d ttl proto id df opts bytes = omega
+
+pub wire4_fields_checksum : (s d ttl proto id : ℕ) (df : Bool) (opts body : Octets) →
+    checked (raw true (take (20 + length opts) (wire4_fields s d ttl proto id df opts body))) ≡ 0
+wire4_fields_checksum s d ttl proto id df opts body =
+    let hdr = header4_fields s d ttl proto id df opts (length body) in
+    grind_qf (take_left (hdr (checked (raw true (hdr 0)))) body,
+              checksum_fields s d ttl proto id df opts (length body))
+
 pub generated_checksum : (s d ttl proto : ℕ) (opts : Octets) (bytes : ℕ) →
     let hdr = header4 s d ttl proto opts bytes in
     checked (raw true (hdr (checked (raw true (hdr 0))))) ≡ 0
-generated_checksum s d ttl proto opts bytes = omega
+generated_checksum s d ttl proto opts bytes = checksum_fields s d ttl proto 0 false opts bytes
 
 pub wire4_checksum : (s d ttl proto : ℕ) (opts body : Octets) →
     checked (raw true (take (20 + length opts) (wire4 s d ttl proto opts body))) ≡ 0
-wire4_checksum s d ttl proto opts body =
-    let blank = header4 s d ttl proto opts (length body) 0 in
-    let hdr = header4 s d ttl proto opts (length body) (checked (raw true blank)) in
-    grind_qf (take_left hdr body, generated_checksum s d ttl proto opts (length body))
+wire4_checksum s d ttl proto opts body = wire4_fields_checksum s d ttl proto 0 false opts body
 
 pub serialized_admissible : (s d : Addr) (ttl proto : ℕ) (opts body bs : Octets) →
     Serialized s d ttl proto opts body bs → Admissible s d opts body

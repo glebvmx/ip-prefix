@@ -11,7 +11,7 @@ use rattler_ip::{
 use std::io::{self, Read, Write};
 use std::str;
 use rattler_forward::{checksum, replace_word};
-use rattler_packet::{parse, walk, forward, build};
+use rattler_packet::{parse, walk, forward, build, build_ipv4};
 use rattler_radix::Radix;
 use rattler_datagram::{fragment, reassemble};
 
@@ -157,14 +157,19 @@ fn dispatch(op: u8, input: &[u8]) -> Option<Vec<u8>> {
             out.push(upper.count);
             out.extend_from_slice(upper.data);
         }
-        17 => {
+        17 | 20 => {
             let (src, rest) = read_addr(input)?;
             let (dst, rest) = read_addr(rest)?;
             let (&hops, rest) = rest.split_first()?;
             let (&proto, rest) = rest.split_first()?;
             let (&length, rest) = rest.split_first()?;
             let (options, payload) = rest.split_at_checked(length as usize)?;
-            return build(src, dst, hops, proto, options, payload).ok();
+            if op == 17 { return build(src, dst, hops, proto, options, payload).ok(); }
+            let (IpAddr::V4(s), IpAddr::V4(d)) = (src, dst) else { return None; };
+            let (fields, data) = payload.split_at_checked(3)?;
+            let id = u16::from_be_bytes([fields[0], fields[1]]);
+            if fields[2] > 1 { return None; }
+            return build_ipv4(s, d, hops, proto, id, fields[2] == 1, options, data).ok();
         }
         18 => {
             let (head, raw) = input.split_at_checked(6)?;

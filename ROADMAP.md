@@ -47,11 +47,17 @@ negative controls. Three fuzzers completed 1,338,723 executions.
   Offset of at least five words. Check both endpoints at, below and above
   the first-fragment cutoff. Reject short headers and X clear. See
   [RFC 5596 §2.2.1](https://www.rfc-editor.org/rfc/rfc5596.html#section-2.2.1).
-- [ ] **F3 · P1 for direct transmission · IPv4 ID.** Keep the existing
+- [x] **F3 · P1 for direct transmission · IPv4 ID.** Keep the existing
   builder for templates. Allow explicit ID and DF for packets that fit
   the MTU. Check the checksum for both flag values and two successive IDs.
   Document the sender's responsibility for ID uniqueness and nonzero TTL.
   See [RFC 6864 §4.3](https://www.rfc-editor.org/rfc/rfc6864.html#section-4.3).
+
+F3 passed [public CI](https://github.com/glebvmx/rattler-ip/actions/runs/53016660756)
+and [stand verification at 6093b00](https://github.com/glebvmx/rattler-ip/commit/6093b007e3f95562d89fa891fd38215d22a3ad9f).
+The [IPv4 builder tests](oracle/packets_test.go) checked both DF values,
+including ID 0x12ff followed by 0x1300 at an IP MTU of 1,500 bytes.
+All 31 artifact digests matched. The three fuzzers completed 1,629,242 executions.
 
 ### Receiver and sender boundaries
 

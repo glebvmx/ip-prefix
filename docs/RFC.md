@@ -27,6 +27,7 @@ broadcast operation in this API.
 | Reference | Implemented behavior | Boundary |
 |---|---|---|
 | [RFC 791 §3.1](https://www.rfc-editor.org/rfc/rfc791.html#section-3.1) | Version, IHL, total length, options and padding, TTL, network byte order | No execution of source-route or timestamp options. The caller removes link padding. |
+| [RFC 6864 §4.3](https://www.rfc-editor.org/rfc/rfc6864.html#section-4.3) | `build_ipv4` sets ID and DF before computing the checksum. MF and offset are zero. | The sender checks the MTU, supplies a nonzero TTL and ensures ID uniqueness with DF clear. `build` still creates zero-ID, DF-clear templates. |
 | [RFC 1071 §1](https://www.rfc-editor.org/rfc/rfc1071.html#section-1), [RFC 1624 §3](https://www.rfc-editor.org/rfc/rfc1624.html#section-3) | End-around carry, odd byte padding, incremental replacement including the dual zero case | See [checksum assumptions](../forward/README.md). No transport pseudoheader API. |
 | [RFC 791 §§2.3, 3.2](https://www.rfc-editor.org/rfc/rfc791.html#section-3.2) | Source fragmentation honors DF, copies flagged options, aligns spans and recomputes checksums | Rejects refragmentation and overlapping ranges. IDs are supplied by the caller. |
 | [RFC 8200 §§3–4](https://www.rfc-editor.org/rfc/rfc8200.html#section-4) | IPv6 lengths, Hop Limit, Hop-by-Hop, Routing, Destination Options, Fragment and AH extents | ESP and unknown protocols terminate traversal. No jumbograms, routing actions, ICMP generation, authentication or option action policy. |

@@ -75,7 +75,7 @@ checksums, expiry, bounded IPv6 extension walks and streaming flow slots.
 
 In the [native IPv6 benchmark](benchmarks/relay/README.md) the median
 time to fragment, forward, mark, reorder, reassemble and compare a
-3,000-byte IP payload with four extension headers was 90.64 µs. A
+3,000-byte IP payload with four extension headers was 90.18 µs. A
 60,000-byte payload with the same headers took 1.52 ms.
 
 [Packet integration](docs/INTEGRATION.md#6-and-7-ipv4-and-ipv6-forwarding-examples)

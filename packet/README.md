@@ -21,6 +21,17 @@ bytes in multiples of four. For IPv6 pass empty options and put any
 extension chain into the payload. The 16-bit size limit applies to the
 whole IPv4 datagram or the IPv6 payload respectively.
 
+For IPv4, `build` supplies a template with ID and DF both zero.
+Use `build_ipv4(src, dst, ttl, proto, id, df, options, payload)` to set
+those fields explicitly. It takes two `Ipv4Addr` values, a 16-bit ID and
+a Boolean DF flag. MF and Fragment Offset stay zero. The header checksum
+includes the selected fields and all options.
+
+Before transmitting, the sender must check the IP MTU and supply a
+nonzero TTL. With DF clear, keep IDs unique for each source, destination
+and protocol during the maximum datagram lifetime, even when the packet
+fits the local MTU. The builder holds no ID allocation state.
+
 ## Machine-checked properties
 
 The [Rattler contracts](src/lib.rt) are checked against the
@@ -33,7 +44,9 @@ as the executable.
    [serialized_admissible](proofs/Round.antt). `wire4` and `wire6` fix
    every byte including the length fields, zero-initialized defaults,
    address order, counter, protocol, IPv4 options and payload.
-2. `wire4_checksum` shows that checking the generated IPv4 header,
+2. For explicit ID and DF, `Serialized4` specifies the bytes and `readable4`
+   proves parser admission. `wire4_fields_checksum` covers both DF values.
+   Its specialization `wire4_checksum` shows that checking the template header,
    including the inserted checksum and options, yields zero. It uses
    the [Internet checksum model](../forward/specs/Lib.antt).
 3. The [IPv4 option recognizer](specs/Options.antt) consumes one byte
