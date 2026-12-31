@@ -32,9 +32,26 @@ broadcast operation in this API.
 | [RFC 8200 §§3–4](https://www.rfc-editor.org/rfc/rfc8200.html#section-4) | IPv6 lengths, Hop Limit, Hop-by-Hop, Routing, Destination Options, Fragment and AH extents | ESP and unknown protocols terminate traversal. No jumbograms, routing actions, ICMP generation, authentication or option action policy. |
 | [RFC 4302 §2](https://www.rfc-editor.org/rfc/rfc4302.html#section-2) | IPv6 AH extent and alignment | Opaque contents. No IPsec processing. |
 | [RFC 8200 §4.5](https://www.rfc-editor.org/rfc/rfc8200.html#section-4.5), [RFC 6946](https://www.rfc-editor.org/rfc/rfc6946.html) | IPv6 source fragmentation, eight-byte offsets, overlap discard, isolation of atomic fragments | Fragmented packets with inconsistent Next Header values are rejected as different keys. Atomic packets bypass the slot. Callers supply expiry and enforce link MTU. |
-| [RFC 7112 §4](https://www.rfc-editor.org/rfc/rfc7112.html#section-4) | The first IPv6 fragment includes the supported extension chain and the known upper-layer header | The caller validates the upper-layer boundary for opaque protocols. |
+| [RFC 7112 §3](https://www.rfc-editor.org/rfc/rfc7112.html#section-3) and [§5](https://www.rfc-editor.org/rfc/rfc7112.html#section-5), [RFC 8200 §4.5](https://www.rfc-editor.org/rfc/rfc8200.html#section-4.5) with [EID 5945](https://www.rfc-editor.org/errata/eid5945) | The first IPv6 fragment includes the supported extension chain and the known upper-layer header. Offsets count from the start of the fragmentable part, including extensions after Fragment. | The caller validates the upper-layer boundary for opaque protocols, including encapsulated IP and ESP. |
 | [RFC 3828 §3](https://www.rfc-editor.org/rfc/rfc3828.html#section-3), [RFC 9260 §3.1](https://www.rfc-editor.org/rfc/rfc9260.html#section-3.1), [RFC 4340 §5](https://www.rfc-editor.org/rfc/rfc4340.html#section-5) | Besides TCP, UDP and ICMPv6, both IPv6 paths enforce 8 bytes for UDP-Lite, 12 bytes for the SCTP common header, and the DCCP type, X bit and Data Offset bounds | No validation of SCTP chunks, transport checksums, DCCP option contents or endpoint state. |
 | [RFC 3168 §5.3](https://www.rfc-editor.org/rfc/rfc3168.html#section-5.3) | Batch reassembly retains CE from any fragment and rejects a mixture of Not-ECT and ECN-capable fragments | Without CE, mixed ECT(0) and ECT(1) retain the codepoint at offset zero. The payload-only slot leaves header processing to its caller. |
+
+### Limits in 0.6.0
+
+- [RFC 8200 §4.5](https://www.rfc-editor.org/rfc/rfc8200.html#section-4.5)
+  permits different Fragment Next Header values and uses the value at
+  offset zero. The current shared key rejects this valid IPv6 case.
+- [RFC 5596 §2.2.1](https://www.rfc-editor.org/rfc/rfc5596.html#section-2.2.1)
+  defines DCCP-Listen (type 10). The current length table covers types
+  0–9 and rejects Listen on both send and receive.
+- [RFC 6864 §4.3](https://www.rfc-editor.org/rfc/rfc6864.html#section-4.3)
+  requires unique IDs within one maximum datagram lifetime for a given
+  source, destination and protocol when DF is clear. IPv4 `build` sets
+  both ID and DF to zero. Before sending such a template, assign an
+  appropriate ID and update the header checksum. The source fragmentation
+  API already accepts a caller-selected ID.
+
+See the [audit follow-up](../ROADMAP.md#rfc-audit-follow-up) for acceptance criteria.
 
 ## What AnTT proves about fragments
 
