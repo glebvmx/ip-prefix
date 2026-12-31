@@ -25,7 +25,7 @@ key4 xs = record {
 abbrev pub key6 : Bytes → Key
 key6 xs = record {
    src = inr (of_octets (drop 8 (take 24 xs))); dst = inr (of_octets (drop 24 (take 40 xs)));
-   id = identifier xs 44; protocol = byte xs 40
+   id = identifier xs 44; protocol = 0
 }
 
 -- Canonical description read directly from the frame, independent of

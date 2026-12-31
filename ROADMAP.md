@@ -26,18 +26,24 @@
 
 This review covers [rattler-ip 0.6.0](https://github.com/glebvmx/rattler-ip/tree/611a1ca292c5351f62732418ceba5be52feb767c)
 and the [network-specs snapshot](https://github.com/glebvmx/network-specs/tree/f6e99fe8e9e08a558b3f3fe3c9501f1ebd4ba1d2).
-The [coverage matrix](docs/RFC.md) describes the shipped behavior.
+The [coverage matrix](docs/RFC.md) describes the current source tree.
 The following acceptance criteria track the gaps found in that version.
 
 ### Packet handling
 
-- [ ] **F1 · P1 · IPv6 reassembly.** Match source, destination and ID.
+F1 and F2 passed [public CI](https://github.com/glebvmx/rattler-ip/actions/runs/53012576507)
+and [stand verification at 7ed5a97](https://github.com/glebvmx/rattler-ip/commit/7ed5a9707ccafa0923525ff1e1f18b70c5501c79).
+The run checked all [31 artifact digests](ci/stand/proofs.sha256),
+both arrival orders, the [relay matrix](oracle/relay_test.go) and ten
+negative controls. Three fuzzers completed 1,338,723 executions.
+
+- [x] **F1 · P1 · IPv6 reassembly.** Match source, destination and ID.
   Restore Next Header from offset zero. Accept different values on later
   fragments in both arrival orders, including after a routing header.
   Discard an incomplete slot on overlap even when Next Header differs.
   Keep IPv4 Protocol in the IPv4 key. See
   [RFC 8200 §4.5](https://www.rfc-editor.org/rfc/rfc8200.html#section-4.5).
-- [ ] **F2 · P1 · DCCP-Listen.** Recognize type 10 with X set and Data
+- [x] **F2 · P1 · DCCP-Listen.** Recognize type 10 with X set and Data
   Offset of at least five words. Check both endpoints at, below and above
   the first-fragment cutoff. Reject short headers and X clear. See
   [RFC 5596 §2.2.1](https://www.rfc-editor.org/rfc/rfc5596.html#section-2.2.1).

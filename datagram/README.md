@@ -75,8 +75,8 @@ derives the following facts from `fragment.split` and the source profile.
   the offset-zero header. Eight-byte alignment bounds the number of
   frames by 8,192.
 
-[Flow](specs/Flow.antt) recovers both addresses, protocol, assigned ID
-and the byte containing ECN. [Offsets](specs/Offsets.antt) recovers the
+[Flow](specs/Flow.antt) recovers both addresses, the IPv4 protocol,
+the assigned ID and the byte containing ECN. [Offsets](specs/Offsets.antt) recovers the
 exact span and payload. [Order](specs/Order.antt) transports the
 partition through the permutation. [Transit](specs/Transit.antt)
 combines these into `Deliverable`. The `delivery` lemma turns that into
@@ -122,6 +122,8 @@ The result propagates CE from any frame. `Relay.reorder` preserves these
 conditions under any permutation. [ChainWitness](proofs/ChainWitness.antt)
 checks the 73 output bytes for Hop-by-Hop, Routing, Fragment at byte 56,
 Destination Options and UDP, in both orders with or without a CE mark.
+The final fragment carries Next Header 253. The restored Routing header
+uses 60 from the offset-zero fragment in both orders.
 
 ### From a successful split to those conditions
 
@@ -167,12 +169,13 @@ uniqueness and transport semantics are caller responsibilities.
 [Delivery tests](../oracle/delivery_test.go) check 1,680 permutations
 and 59,520 incomplete, duplicate or substituted batches. The [hop
 matrix](../oracle/relay_test.go) compares the compiled sender, forwarder
-and receiver with independent Go bytes. Sixteen fixtures cover five
-hop counts and four ECN values. Of the 320 cases, 128 expire. Live
+and receiver with independent Go bytes. Seventeen fixtures cover five
+hop counts and four ECN values. Of the 340 cases, 136 expire. Live
 cases exercise all 24 orders of four frames and every CE subset for
-both ECT codepoints. This gives 39,168 successful assemblies of
-forwarded fragments and 48,384 inconsistent ECN rejections. Separate
-checks reject 70 altered keys or offsets and 26 batches with truncated
-first headers. [Chain budget tests](../oracle/relay_test.go) exercise the walk limits.
+both ECT codepoints. This gives 41,616 successful assemblies of
+forwarded fragments and 51,408 inconsistent ECN rejections. Separate
+checks reject 60 altered keys or offsets and 28 batches with truncated
+first headers. They accept 15 changes to noninitial Fragment Next Header
+in two orders each. [Chain budget tests](../oracle/relay_test.go) exercise the walk limits.
 [Other tests](../oracle/fragment_test.go) cover maximum batches and
 [upper-layer bounds](../docs/RFC.md).

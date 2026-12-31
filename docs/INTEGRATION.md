@@ -190,7 +190,11 @@ as well as the library key, and expire incomplete IPv6 datagrams within
 60 seconds of the first arrival. Keep atomic IPv6 fragments out of the
 slot table.
 
-## Forwarding fragments in 0.6.0
+## Forwarding fragments
+
+The source tree includes two changes since the 0.6.0 archive. IPv6
+reassembly permits varying Fragment Next Header values. DCCP-Listen
+is recognized with X set and Data Offset of at least five words.
 
 The packet and batch call signatures are unchanged. A streaming caller
 can use `FlowKey::is_ipv4()` to select a family-specific budget. Account
@@ -215,7 +219,9 @@ for options and extension headers before allocating the slot.
    exactly once in any order. The batch limit is 8,192 fragments. IPv6
    receive traversal allows eight extensions including Fragment. Use
    `part` to locate the actual Fragment header in a streaming receiver.
-   Its Next Header value enters the key even if another extension follows.
+   For IPv6, group fragments by addresses and ID. Restore Next Header
+   from offset zero even when another fragment arrives first. In 0.6.0,
+   differing Next Header values were incorrectly treated as separate keys.
    Dispatch to a transport only after reconstruction and validation.
 
 ### External congestion marking
@@ -278,8 +284,8 @@ Version 0.6.0 left HOP NOS Core unchanged.
 The examples above exercise library calls. Integration with Rattler NOS
 still needs a test on an isolated router. Keep the strict IPv4 policy
 adapter separate from packet handling. Partition live slots by routing
-domain and ingress policy, then check the source, destination, ID and
-protocol via the slot API.
+domain and ingress policy, then check the source, destination and ID
+via the slot API. For IPv4 also check Protocol.
 Apply the same resource limits to traffic destined for the control plane.
 The [batch proof](../datagram/README.md) covers one caller-selected batch.
 It cannot identify which tenant owns an incoming packet.

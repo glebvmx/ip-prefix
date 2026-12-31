@@ -25,10 +25,11 @@ in the first piece.
 
 1. Use `FlowKey::new(src, dst, id, protocol)`. Addresses must have the same
    family. The IPv4 ID must fit in 16 bits. IPv4-mapped IPv6 remains IPv6.
-   For IPv6 this API also requires the same Fragment Next Header on every
-   insert. Treat conflicting values as invalid in a receiver. The caller
-   owns ID reuse, isolation between interfaces or routing domains, and any
-   source validation.
+   Protocol participates in the key only for IPv4. For IPv6, use the
+   addresses and ID even when Fragment Next Header varies. Restore that
+   field from the fragment at offset zero, regardless of arrival order.
+   The caller owns ID reuse, isolation between interfaces or routing
+   domains, and any source validation.
 2. Allocate one `Reassembly::new(key, capacity, deadline)` per datagram.
    The payload budget is 1–65,515 bytes for IPv4 and 1–65,535 for IPv6.
    Account for IPv4 options and IPv6 headers before the Fragment header
