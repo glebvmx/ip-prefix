@@ -57,6 +57,25 @@ in the first piece.
 | Expired | Release the slot when a matching fragment arrives at or beyond its deadline |
 | Closed | Reject further matching inserts after discard, expiry or completion |
 
+### Overlap policy
+
+For IPv4, rejecting all overlaps is a local policy. The example in
+[RFC 791 §3.2](https://www.rfc-editor.org/rfc/rfc791.html#section-3.2)
+uses the most recent copy. Here even a byte-for-byte duplicate discards
+the incomplete datagram, so network duplication can prevent delivery.
+
+For IPv6, [RFC 8200 §4.5](https://www.rfc-editor.org/rfc/rfc8200.html#section-4.5)
+requires abandoning overlapping fragments and permits a receiver to
+ignore exact duplicates. This implementation treats duplicates as
+overlaps too. Discard the datagram silently.
+
+In both families, any shared payload byte in otherwise valid ranges
+for the same incomplete datagram triggers `Overlap`, even if the bytes
+agree. The slot releases storage and returns `Closed` on a later matching
+insert. A completed slot already returns `Closed` and keeps its payload
+until expiry or drop. The batch adapter rejects the entire batch if it
+contains an overlap or an extra fragment after completion.
+
 ## Evidence
 
 The [Rattler implementation](src/lib.rt) uses `#![total]`. The generated
