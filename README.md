@@ -1,10 +1,19 @@
-# rattler-ip
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/qedran-dark.svg">
+  <img src="assets/qedran-light.svg" width="360" alt="QEDRAN — Quod Erat Demonstrandum.">
+</picture>
+
+# IPv4 and IPv6 addresses and prefixes
+
+[Qedran](https://github.com/glebvmx/rattler) · **Designed for AI. Verified by mathematics.**
+
+AnTT results apply only to the stated properties and assumptions. Full compiler correctness remains open.
 
 [Русский](README.ru.md) · [Integration](docs/INTEGRATION.md) · [Design](DESIGN.md) · [Proofs](PROOFS.md) · [RFC coverage](docs/RFC.md)
 
-A deterministic IPv4 and IPv6 library for [Rattler](https://github.com/glebvmx/rattler).
+A deterministic IPv4 and IPv6 library for [Qedran](https://github.com/glebvmx/rattler).
 BGP, ARP and ACLs can share one address type and prefix implementation.
-Rattler NOS is the planned consumer for interface addresses and routing
+Qedran NOS is the planned consumer for interface addresses and routing
 policies. The library has no Go
 runtime dependency. Go supplies an independent reference and measurements.
 

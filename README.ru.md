@@ -1,9 +1,18 @@
-# rattler-ip
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/qedran-dark.svg">
+  <img src="assets/qedran-light.svg" width="360" alt="QEDRAN — Quod Erat Demonstrandum.">
+</picture>
+
+# Адреса и префиксы IPv4 и IPv6
+
+[Qedran](https://github.com/glebvmx/rattler) · **Designed for AI. Verified by mathematics.**
+
+Результаты AnTT ограничены указанными свойствами и допущениями. Полная корректность компилятора остаётся открытым вопросом.
 
 [English](README.md) · [Интеграция](docs/INTEGRATION.md) · [Архитектура](DESIGN.md) · [Доказательства](PROOFS.md) · [Матрица RFC](docs/RFC.md)
 
-Детерминированная библиотека IPv4 и IPv6 на [Rattler](https://github.com/glebvmx/rattler).
-Общий API адресов и префиксов предназначен для BGP, ARP и ACL. В Rattler NOS
+Детерминированная библиотека IPv4 и IPv6 на [Qedran](https://github.com/glebvmx/rattler).
+Общий API адресов и префиксов предназначен для BGP, ARP и ACL. В Qedran NOS
 его планируется использовать для адресов интерфейсов и политик маршрутизации. Go нужен для независимой проверки и
 измерений. В исполняемом ядре зависимости от Go нет.
 
