@@ -9,7 +9,7 @@
 
 AnTT results apply only to the stated properties and assumptions. Full compiler correctness remains open.
 
-[Русский](README.ru.md) · [Integration](docs/INTEGRATION.md) · [Design](DESIGN.md) · [Proofs](PROOFS.md) · [RFC coverage](docs/RFC.md)
+[Integration](docs/INTEGRATION.md) · [Design](DESIGN.md) · [Proofs](PROOFS.md) · [RFC coverage](docs/RFC.md)
 
 A deterministic IPv4 and IPv6 library for [Qedran](https://github.com/glebvmx/rattler).
 BGP, ARP and ACLs can share one address type and prefix implementation.
