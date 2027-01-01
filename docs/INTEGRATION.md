@@ -1,4 +1,4 @@
-# Integrating rattler-ip
+# Integrating IP Prefix
 
 Use the [standalone consumer](../examples/src/main.rt) to check a dependency
 upgrade. It exercises five integration patterns and two complete packet paths. These examples
@@ -7,7 +7,7 @@ validation, routing policy and release process.
 
 ## Add the Bazel dependency
 
-Use Bazel 9.3.1 and a compatible, pinned [Rattler toolchain](https://github.com/glebvmx/rattler).
+Use Bazel 9.3.1 and a compatible, pinned [Qedran toolchain](https://github.com/glebvmx/rattler).
 Set `RATTLE_ROOT` to its `rattle` module directory containing `MODULE.bazel`
 and `build/rattle`. The module name is `rattle` and the IP library module
 name is `rattler_ip`.
@@ -121,7 +121,7 @@ packet. A malformed rule must reach the caller's validation error path.
 A false membership result alone cannot distinguish an invalid length from
 a valid miss. Preserve first-match ordering and any rule identifiers.
 
-## 4. Interface addresses for Rattler NOS
+## 4. Interface addresses for Qedran NOS
 
 Use `parse_prefix` like Go's `netip.ParsePrefix`. A parsed
 `192.0.2.17/24` retains the interface address. Store it separately from
@@ -134,7 +134,7 @@ The mapped address `::ffff:192.0.2.17` stays IPv6. IPv4 membership and
 LPM exclude it unless the caller deliberately converts it with `unmap`.
 Apply such a conversion only when that interface's policy requires it.
 
-## 5. IPv4 policy input for Rattler NOS
+## 5. IPv4 policy input for Qedran NOS
 
 The example’s `policy_prefix` adapter applies a stricter policy at the
 input boundary. A bare IPv4 address becomes a host prefix. An explicit
@@ -290,7 +290,7 @@ duplicates and unequal hop counts fall outside the comparison.
 
 ## Upgrading from 0.5
 
-Public Rattler signatures are unchanged. For AnTT clients constructing
+Public Qedran signatures are unchanged. For AnTT clients constructing
 `Split` directly, supply the new `route6` field for IPv6. Callers using
 the `fragment.split` postcondition receive that evidence automatically.
 
@@ -308,9 +308,11 @@ Validate transport semantics and checksums after reconstruction.
 
 Version 0.6.0 left HOP NOS Core unchanged.
 
-## Planned integration with Rattler NOS
+<a name="planned-integration-with-rattler-nos"></a>
 
-The examples above exercise library calls. Integration with Rattler NOS
+## Planned integration with Qedran NOS
+
+The examples above exercise library calls. Integration with Qedran NOS
 still needs a test on an isolated router. Keep the strict IPv4 policy
 adapter separate from packet handling. Partition live slots by routing
 domain and ingress policy, then check the source, destination and ID
