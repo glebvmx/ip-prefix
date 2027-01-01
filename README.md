@@ -3,7 +3,7 @@
   <img src="assets/qedran-light.svg" width="360" alt="QEDRAN — Quod Erat Demonstrandum.">
 </picture>
 
-# IPv4 and IPv6 addresses and prefixes
+# IP Prefix
 
 [Qedran](https://github.com/glebvmx/rattler) · **Designed for AI. Verified by mathematics.**
 
@@ -18,6 +18,10 @@ policies. The library has no Go
 runtime dependency. Go supplies an independent reference and measurements.
 
 ## Using the library
+
+The GitHub repository name is moving to `ip-prefix`. Existing consumers
+keep the Bazel module `rattler_ip`, the Go module path in [go.mod](go.mod)
+and their pinned archive names, versions and checksums.
 
 Add `@rattler_ip//:rattler_ip` and `@rattle//library/std` to your target
 following the [module setup](docs/INTEGRATION.md#add-the-bazel-dependency).
@@ -56,7 +60,7 @@ LPM correctness and safety obligations. Complete CIDR text syntax,
 the emitted mask and final address, and aggregate minimality have tests.
 Read the [scope and assumptions](PROOFS.md) and [artifact hashes](ci/stand/proofs.sha256).
 
-With Go 1.27.5 run `ci/public`. For Rattler, the independent Go differential
+With Go 1.27.5 run `ci/public`. For Qedran, the independent Go differential
 suite and fuzzing, follow [stand verification](ci/README.md).
 
 ## Packets and indexed routes

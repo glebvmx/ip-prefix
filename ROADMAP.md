@@ -104,7 +104,7 @@ All 31 digests matched and three fuzzers completed 1,468,012 executions.
   terminology, the corrected offset definition, DCCP-Listen and IPv4 ID
   requirements in the [matrix](docs/RFC.md#packet-coverage).
 
-For behavior changes, update the Rattler contracts, AnTT model and
+For behavior changes, update the Qedran contracts, AnTT model and
 independent Go expectations together. Run the [stand checks](ci/README.md)
 on the reviewed revision. Exercise source fragmentation, one forwarding
 hop and reassembly with reordered frames and CE marks. Keep rejection
@@ -113,11 +113,11 @@ Record the commit and check results before marking a behavior item done.
 
 ## Further work
 
-- Test the [Rattler NOS adapter](docs/INTEGRATION.md#planned-integration-with-rattler-nos)
+- Test the [Qedran NOS adapter](docs/INTEGRATION.md#planned-integration-with-qedran-nos)
   with IPv4 and IPv6 interface addresses. Compare connected routes and
   longest-prefix matches against Go, including rejected policy inputs.
 
-- Evaluate guarded descent in native Rattler. Require equivalence to
+- Evaluate guarded descent in native Qedran. Require equivalence to
   reference LPM and measured construction, lookup and memory costs
   before changing the production index.
 
